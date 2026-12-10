@@ -197,6 +197,7 @@ pub struct NotificationView {
     pub config: Value,
     pub events: Vec<String>,
     pub active: bool,
+    pub global: bool,
     pub include_subscribers: bool,
     pub last_sent_at: Option<String>,
     pub last_error: Option<String>,
@@ -244,6 +245,7 @@ pub struct MonitorView {
     pub status: String,
     pub response_ms: Option<f64>,
     pub last_checked_at: Option<String>,
+    pub interval_seconds: i64,
     pub ssl_expiry: Option<String>,
     pub uptime_24h: Option<f64>,
     pub uptime_7d: Option<f64>,
@@ -468,6 +470,7 @@ pub struct NotificationPayload {
     pub config: Option<Value>,
     pub events: Option<Vec<String>>,
     pub active: Option<bool>,
+    pub all_monitors: Option<bool>,
     pub include_subscribers: Option<bool>,
     pub monitor_ids: Option<Vec<i64>>,
 }
@@ -511,4 +514,6 @@ pub struct SetupForm {
     pub username: String,
     pub password: String,
     pub password_confirm: String,
+    #[serde(default)]
+    pub setup_token: String,
 }

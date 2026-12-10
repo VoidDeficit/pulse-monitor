@@ -51,6 +51,12 @@
           </div>
         </div>
       </section>
+      {% else %}
+      <section class="history-hero" style="padding-top:8px">
+        <span class="eyebrow">{{ snapshot.counts.total }} monitor{% if snapshot.counts.total != 1 %}s{% endif %}</span>
+        <h1>{{ snapshot.headline }}</h1>
+        <p>{{ snapshot.description }}</p>
+      </section>
       {% endif %}
 
       {% if snapshot.incidents or snapshot.maintenances %}
@@ -62,9 +68,9 @@
           </div>
           <div class="alert-copy">
             <strong>{{ incident.title }}</strong>
-            <p>{{ incident.summary|default('An incident is currently being investigated.')|truncate(190) }}</p>
+            <p>{% if incident.summary %}{{ incident.summary|truncate(190) }}{% else %}An incident is currently being investigated.{% endif %}</p>
           </div>
-          <button class="btn btn-ghost btn-sm alert-action js-incident" data-incident-id="{{ incident.id }}" type="button">Details</button>
+          <button class="btn btn-ghost btn-sm alert-action js-incident" data-incident-id="{{ incident.id }}" type="button" aria-label="Details for {{ incident.title }}">Details</button>
         </div>
         {% endfor %}
         {% for maintenance in snapshot.maintenances %}
@@ -76,7 +82,7 @@
             <strong>{{ maintenance.title }}</strong>
             <p>Scheduled maintenance in progress until {{ maintenance.end_at|dt }}.</p>
           </div>
-          <button class="btn btn-ghost btn-sm alert-action js-maintenance" data-maintenance-id="{{ maintenance.id }}" type="button">Details</button>
+          <button class="btn btn-ghost btn-sm alert-action js-maintenance" data-maintenance-id="{{ maintenance.id }}" type="button" aria-label="Details for {{ maintenance.title }}">Details</button>
         </div>
         {% endfor %}
       </div>
@@ -86,14 +92,14 @@
         {% if snapshot.groups %}
           <div class="groups" id="groups">
             {% for group in snapshot.groups %}
-            <article class="group-card" data-group-id="{{ group.id|default('other') }}">
+            <article class="group-card" data-group-id="{% if group.id %}{{ group.id }}{% else %}other{% endif %}">
               <button class="group-head js-group-toggle" type="button" aria-expanded="true">
                 <span class="group-title">
-                  <h3>{{ group.name }}</h3>
+                  <span class="group-name">{{ group.name }}</span>
                   {% if group.description %}<span class="group-description">{{ group.description }}</span>{% endif %}
                 </span>
                 <span class="group-side">
-                  <span class="group-status status-{{ group.status }}"><span id="group-status-{{ group.id|default('other') }}">{{ group.status|group_label }}</span><span class="status-dot status-{{ group.status }}"></span></span>
+                  <span class="group-status status-{{ group.status }}"><span id="group-status-{% if group.id %}{{ group.id }}{% else %}other{% endif %}">{{ group.status|group_label }}</span><span class="status-dot status-{{ group.status }}"></span></span>
                   <span class="group-chevron">
                     <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
                   </span>
@@ -112,7 +118,7 @@
                   </span>
                   <span class="monitor-bars-wrap">
                     {% if status_page.show_uptime_bars %}
-                    <span class="bars" aria-hidden="true">
+                    <span class="bars" role="img" aria-label="90-day uptime {{ monitor.uptime_90d|uptime }}">
                       {% for bar in monitor.history %}
                       <span class="bar {% if bar.percentage is none %}bar-empty{% elif bar.percentage >= 99.9 %}bar-ok{% elif bar.percentage >= 99 %}bar-good{% elif bar.percentage >= 95 %}bar-degraded{% elif bar.percentage >= 90 %}bar-partial{% else %}bar-down{% endif %}" title="{{ bar.date }}{% if bar.percentage is not none %} — {{ bar.percentage|percent }} uptime{% else %} — no data{% endif %}"></span>
                       {% endfor %}

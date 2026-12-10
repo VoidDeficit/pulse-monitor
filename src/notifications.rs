@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::str::FromStr;
 
 use anyhow::{Context, anyhow, bail};
@@ -7,7 +8,7 @@ use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use reqwest::Client;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tracing::{error, info, warn};
 
 use crate::models::{Monitor, NotificationView};
@@ -57,7 +58,7 @@ pub struct Notifier {
 
 impl Notifier {
     pub fn start(store: Store, base_url: String) -> Self {
-        let (tx, mut rx) = mpsc::channel::<(NotificationView, NotificationEvent)>(500);
+        let (tx, mut rx) = mpsc::channel::<(NotificationView, NotificationEvent)>(2000);
         let http = Client::builder()
             .timeout(std::time::Duration::from_secs(15))
             .user_agent("Pulse/1.0 (notification)")
@@ -67,45 +68,54 @@ impl Notifier {
         let worker_http = http.clone();
         let worker_base = base_url.clone();
         tokio::spawn(async move {
+            let semaphore = std::sync::Arc::new(Semaphore::new(8));
             while let Some((notification, event)) = rx.recv().await {
-                let result = send_notification(
-                    &worker_store,
-                    &worker_http,
-                    &worker_base,
-                    &notification,
-                    &event,
-                )
-                .await;
-                match result {
-                    Ok(detail) => {
-                        worker_store
-                            .mark_notification_result(notification.id, true, "")
-                            .await;
-                        worker_store
-                            .log_notification(Some(notification.id), &event.kind, true, &detail)
-                            .await;
-                        info!(
-                            notification = %notification.name,
-                            event = %event.kind,
-                            "notification delivered"
-                        );
+                let Ok(permit) = semaphore.clone().acquire_owned().await else {
+                    break;
+                };
+                let store = worker_store.clone();
+                let http = worker_http.clone();
+                let base = worker_base.clone();
+                tokio::spawn(async move {
+                    let result =
+                        send_notification(&store, &http, &base, &notification, &event).await;
+                    match result {
+                        Ok(detail) => {
+                            store
+                                .mark_notification_result(notification.id, true, "")
+                                .await;
+                            store
+                                .log_notification(Some(notification.id), &event.kind, true, &detail)
+                                .await;
+                            info!(
+                                notification = %notification.name,
+                                event = %event.kind,
+                                "notification delivered"
+                            );
+                        }
+                        Err(error) => {
+                            let detail = redact_error(&format!("{error:#}"));
+                            store
+                                .mark_notification_result(notification.id, false, &detail)
+                                .await;
+                            store
+                                .log_notification(
+                                    Some(notification.id),
+                                    &event.kind,
+                                    false,
+                                    &detail,
+                                )
+                                .await;
+                            warn!(
+                                notification = %notification.name,
+                                event = %event.kind,
+                                error = %detail,
+                                "notification failed"
+                            );
+                        }
                     }
-                    Err(error) => {
-                        let detail = format!("{error:#}");
-                        worker_store
-                            .mark_notification_result(notification.id, false, &detail)
-                            .await;
-                        worker_store
-                            .log_notification(Some(notification.id), &event.kind, false, &detail)
-                            .await;
-                        warn!(
-                            notification = %notification.name,
-                            event = %event.kind,
-                            error = %detail,
-                            "notification failed"
-                        );
-                    }
-                }
+                    drop(permit);
+                });
             }
         });
         Self {
@@ -126,8 +136,36 @@ impl Notifier {
             error!("could not load notification targets");
             return;
         };
+        self.enqueue(notifications, event).await;
+    }
+
+    pub async fn dispatch_for_monitors(&self, event: NotificationEvent, monitor_ids: &[i64]) {
+        let mut targets: HashMap<i64, NotificationView> = HashMap::new();
+        for monitor_id in monitor_ids {
+            match self.store.notifications_for_monitor(*monitor_id).await {
+                Ok(notifications) => {
+                    for notification in notifications {
+                        targets.insert(notification.id, notification);
+                    }
+                }
+                Err(error) => {
+                    error!(monitor_id, error = %error, "could not load notification targets");
+                }
+            }
+        }
+        if monitor_ids.is_empty() {
+            if let Ok(notifications) = self.store.notifications_for_global().await {
+                for notification in notifications {
+                    targets.insert(notification.id, notification);
+                }
+            }
+        }
+        self.enqueue(targets.into_values().collect(), event).await;
+    }
+
+    async fn enqueue(&self, notifications: Vec<NotificationView>, event: NotificationEvent) {
         for notification in notifications {
-            if !notification.events.iter().any(|candidate| {
+            let matches = notification.events.iter().any(|candidate| {
                 candidate == &event.kind
                     || (candidate == "incident"
                         && matches!(
@@ -139,12 +177,20 @@ impl Notifier {
                             event.kind.as_str(),
                             "maintenance_started" | "maintenance_ended" | "maintenance_update"
                         ))
-            }) && !notification.include_subscribers
-            {
+            });
+            let subscriber_only = notification.events.is_empty()
+                && notification.include_subscribers
+                && (event.kind.starts_with("incident") || event.kind.starts_with("maintenance"));
+            if !matches && !subscriber_only {
                 continue;
             }
             if let Err(error) = self.tx.try_send((notification.clone(), event.clone())) {
-                warn!("notification queue full: {error}");
+                warn!(
+                    notification = %notification.name,
+                    notification_id = notification.id,
+                    event = %event.kind,
+                    "notification queue full, event dropped: {error}"
+                );
             }
         }
     }
@@ -182,7 +228,7 @@ async fn send_notification(
         "slack" => send_slack(http, notification, &text).await,
         "telegram" => send_telegram(http, notification, &text).await,
         "ntfy" => send_ntfy(http, notification, event, &text).await,
-        "smtp" => send_smtp(store, notification, &text, event).await,
+        "smtp" => send_smtp(store, notification, &text, event, base_url).await,
         other => bail!("Unknown notification type: {other}"),
     }
 }
@@ -211,7 +257,7 @@ async fn format_event_text(
             response_label(monitor.last_response_ms)
         ));
         if !base.is_empty() {
-            parts.push(format!("{base}/monitor/{}", monitor.id));
+            parts.push(format!("{base}/?monitor={}", monitor.id));
         }
     }
     parts.push(format!("Time: {}", now_iso()));
@@ -268,7 +314,7 @@ async fn send_webhook(
     });
     let response = http.post(url).json(&payload).send().await?;
     let status = response.status();
-    let body = response.text().await.unwrap_or_default();
+    let body = read_response_snippet(response, 500).await;
     if !status.is_success() {
         bail!("Webhook returned {status}: {}", truncate(&body, 300));
     }
@@ -342,7 +388,7 @@ async fn send_telegram(
         .await?;
     if !response.status().is_success() {
         let status = response.status();
-        let body = response.text().await.unwrap_or_default();
+        let body = read_response_snippet(response, 500).await;
         bail!("Telegram returned {status}: {}", truncate(&body, 300));
     }
     Ok("Telegram message delivered.".to_string())
@@ -365,9 +411,9 @@ async fn send_ntfy(
     };
     let mut request = http
         .post(url)
-        .header("Title", event.title.clone())
+        .header("Title", ascii_header(&event.title))
         .header("Priority", priority)
-        .header("Tags", event.kind.clone())
+        .header("Tags", ascii_header(&event.kind))
         .header("Content-Type", "text/plain; charset=utf-8")
         .body(truncate(text, 3900));
     if let Some(token) = config_string(&notification.config, "token") {
@@ -385,42 +431,55 @@ async fn send_smtp(
     notification: &NotificationView,
     text: &str,
     event: &NotificationEvent,
+    base_url: &str,
 ) -> anyhow::Result<String> {
+    let configured_base = store
+        .app_settings()
+        .await
+        .map(|settings| settings.base_url)
+        .unwrap_or_default();
+    let base_url = if configured_base.is_empty() {
+        base_url.to_string()
+    } else {
+        configured_base
+    };
     let config = &notification.config;
     let host = config_str(config, "host")?;
     let port = config.get("port").and_then(Value::as_u64).unwrap_or(587) as u16;
     let from = config_str(config, "from")?;
-    let mut recipients: Vec<String> = config_string(config, "to")
+    let mut recipients: Vec<(String, Option<String>)> = config_string(config, "to")
         .map(|value| {
             value
                 .split(',')
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
-                .map(str::to_string)
+                .map(|value| (value.to_string(), None))
                 .collect()
         })
         .unwrap_or_default();
     if notification.include_subscribers
         && (event.kind.starts_with("incident") || event.kind.starts_with("maintenance"))
     {
-        for email in store.active_subscriber_emails().await? {
+        for subscriber in store.active_subscribers().await? {
             if !recipients
                 .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(&email))
+                .any(|(existing, _)| existing.eq_ignore_ascii_case(&subscriber.email))
             {
-                recipients.push(email);
+                recipients.push((subscriber.email, Some(subscriber.token)));
             }
         }
     }
+    let mut seen = std::collections::HashSet::new();
+    recipients.retain(|(email, _)| seen.insert(email.to_ascii_lowercase()));
     if recipients.is_empty() {
-        return Ok("No SMTP recipients configured.".to_string());
+        bail!("No SMTP recipients configured.");
     }
     let username = config_string(config, "username");
     let password = config_string(config, "password");
     let port = port.max(1);
     let builder = if config.get("tls").and_then(Value::as_bool).unwrap_or(true) {
-        AsyncSmtpTransport::<Tokio1Executor>::relay(&host)
-            .context("Could not create SMTP relay")?
+        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&host)
+            .context("Could not create SMTP STARTTLS relay")?
             .port(port)
     } else {
         AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&host).port(port)
@@ -435,17 +494,27 @@ async fn send_smtp(
     let subject = format!("[Pulse] {}", event.title);
     let mut sent = 0usize;
     let mut last_error: Option<anyhow::Error> = None;
-    for recipient in recipients {
+    for (recipient, unsubscribe_token) in recipients {
         let Ok(mailbox) = Mailbox::from_str(&recipient) else {
             warn!("skipping invalid subscriber address: {recipient}");
             continue;
+        };
+        let body_text = if let Some(token) = unsubscribe_token {
+            format!(
+                "{}\n\n--\nUnsubscribe: {}/unsubscribe?token={}",
+                html_to_plain(text),
+                base_url.trim_end_matches('/'),
+                token
+            )
+        } else {
+            html_to_plain(text)
         };
         let message = Message::builder()
             .from(from_mailbox.clone())
             .to(mailbox)
             .subject(subject.clone())
             .header(ContentType::TEXT_PLAIN)
-            .body(html_to_plain(text))
+            .body(body_text)
             .context("Could not build email")?;
         match mailer.send(message).await {
             Ok(_) => sent += 1,
@@ -461,6 +530,54 @@ async fn send_smtp(
         bail!("No valid SMTP recipients.");
     }
     Ok(format!("Email delivered to {sent} recipient(s)."))
+}
+
+async fn read_response_snippet(mut response: reqwest::Response, limit: usize) -> String {
+    let mut body = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        let remaining = limit.saturating_sub(body.len());
+        if remaining == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        if body.len() >= limit {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&body).to_string()
+}
+
+pub fn redact_error(value: &str) -> String {
+    value
+        .split_whitespace()
+        .map(|part| {
+            if part.starts_with("http://") || part.starts_with("https://") {
+                "[redacted-url]"
+            } else {
+                part
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn ascii_header(value: &str) -> String {
+    let sanitized: String = value
+        .chars()
+        .map(|character| {
+            if character.is_ascii() && !character.is_control() {
+                character
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let sanitized = sanitized.split_whitespace().collect::<Vec<_>>().join(" ");
+    if sanitized.is_empty() {
+        "Pulse".to_string()
+    } else {
+        sanitized
+    }
 }
 
 fn truncate(value: &str, length: usize) -> String {

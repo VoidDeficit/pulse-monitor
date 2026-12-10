@@ -42,9 +42,42 @@ pub async fn connect(config: &Config) -> anyhow::Result<SqlitePool> {
         .execute(&pool)
         .await?;
     sqlx::query(
-        "UPDATE monitors SET last_status = manual_status          WHERE type = 'manual' AND last_status = 'pending'",
+        "UPDATE monitors SET last_status = manual_status \
+         WHERE type = 'manual' AND last_status = 'pending'",
     )
     .execute(&pool)
     .await?;
+    ensure_column(
+        &pool,
+        "notifications",
+        "global",
+        "global INTEGER NOT NULL DEFAULT 1",
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE notifications SET global = 0 WHERE EXISTS \
+         (SELECT 1 FROM monitor_notifications mn WHERE mn.notification_id = notifications.id)",
+    )
+    .execute(&pool)
+    .await?;
+    let _ = sqlx::query("PRAGMA optimize").execute(&pool).await;
     Ok(pool)
+}
+
+async fn ensure_column(
+    pool: &SqlitePool,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> anyhow::Result<()> {
+    let rows: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
+        .bind(table)
+        .fetch_all(pool)
+        .await?;
+    if !rows.iter().any(|name| name == column) {
+        sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {definition}"))
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
 }

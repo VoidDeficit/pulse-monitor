@@ -520,6 +520,9 @@ name = "email_address"
 version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5ab6bbd053d3cdc62ba3de82aae11530a97bbd5b3a572fbdbcd0f0e545e3ff21"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "encoding_rs"
@@ -1599,10 +1602,14 @@ dependencies = [
  "chrono",
  "dashmap",
  "dotenvy",
+ "email_address",
+ "encoding_rs",
  "hex",
  "http-body-util",
  "lettre",
+ "libc",
  "minijinja",
+ "native-tls",
  "rand 0.8.8",
  "reqwest",
  "serde",
@@ -1611,6 +1618,7 @@ dependencies = [
  "sqlx",
  "tempfile",
  "tokio",
+ "tokio-native-tls",
  "tokio-rustls",
  "tower",
  "tower-http",

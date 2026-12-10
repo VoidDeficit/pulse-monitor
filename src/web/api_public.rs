@@ -1,14 +1,15 @@
 use axum::Json;
-use axum::extract::{Extension, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{ConnectInfo, Extension, Path, Query, State};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use chrono::{Datelike, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::net::SocketAddr;
 
-use crate::models::{HistoryItem, StatusSnapshot};
+use crate::models::HistoryItem;
 use crate::status;
-use crate::util::{html_escape, now_iso, status_label};
+use crate::util::{html_escape, now_iso, parse_iso, status_label, xml_escape};
 
 use super::auth::client_key;
 use super::pages::public_base;
@@ -34,7 +35,12 @@ pub struct SubscribePayload {
 }
 
 pub async fn status(State(state): State<AppState>) -> Result<Response, ApiError> {
-    let snapshot = status::build_snapshot(&state.store).await?;
+    let mut snapshot = state.snapshot().await?;
+    for group in &mut snapshot.groups {
+        for monitor in &mut group.monitors {
+            monitor.history.clear();
+        }
+    }
     let mut response = Json(snapshot).into_response();
     no_store(&mut response);
     Ok(response)
@@ -99,14 +105,21 @@ pub async fn history(
 pub async fn subscribe(
     State(state): State<AppState>,
     headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Json(payload): Json<SubscribePayload>,
 ) -> Result<Json<Value>, ApiError> {
+    if !state.store.status_page().await?.show_subscribe {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Status subscriptions are disabled.",
+        ));
+    }
     if !payload.website.trim().is_empty() {
         return Ok(Json(json!({"ok": true})));
     }
     let key = format!(
         "subscribe:{}",
-        client_key(&headers, state.config.trust_proxy)
+        client_key(peer, &headers, state.config.trust_proxy)
     );
     let limit = state.subscribe_limiter.check(&key);
     if !limit.allowed {
@@ -116,16 +129,9 @@ pub async fn subscribe(
         )));
     }
     let email = payload.email.trim().to_ascii_lowercase();
-    if email.len() < 5
-        || email.len() > 254
-        || !email.contains('@')
-        || email.starts_with('@')
-        || email.ends_with('@')
-        || !email
-            .split('@')
-            .nth(1)
-            .is_some_and(|domain| domain.contains('.'))
-        || email.chars().any(char::is_whitespace)
+    if email.len() > 254
+        || email.chars().any(char::is_control)
+        || !email_address::EmailAddress::is_valid(&email)
     {
         return Err(ApiError::bad_request("Enter a valid email address."));
     }
@@ -139,8 +145,12 @@ pub async fn subscribe(
 pub async fn unsubscribe_page(
     State(state): State<AppState>,
     Extension(nonce): Extension<Nonce>,
+    method: Method,
     Query(query): Query<TokenQuery>,
-) -> Result<Html<String>, ApiError> {
+) -> Result<Response, ApiError> {
+    if method == Method::HEAD {
+        return Ok(StatusCode::METHOD_NOT_ALLOWED.into_response());
+    }
     let success = match query.token.as_deref() {
         Some(token) if !token.is_empty() => state.store.unsubscribe(token).await?,
         _ => false,
@@ -152,6 +162,7 @@ pub async fn unsubscribe_page(
         "nonce": nonce.0,
         "asset_version": env!("CARGO_PKG_VERSION"),
         "accent": config.accent,
+        "accent_fg": crate::util::contrast_fg(&config.accent),
         "theme_color": "#fafafa",
         "body_class": "public",
         "page_key": "unsubscribe",
@@ -167,25 +178,42 @@ pub async fn unsubscribe_page(
         .map_err(ApiError::from)?
         .render(context)
         .map_err(ApiError::from)?;
-    Ok(Html(body))
+    let mut response = Html(body).into_response();
+    crate::web::no_store(&mut response);
+    Ok(response)
 }
 
-pub async fn push(State(state): State<AppState>, Path(token): Path<String>) -> Response {
+pub async fn push(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    method: Method,
+) -> Response {
+    if method == Method::HEAD {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    let monitor = match state.store.monitor_by_push_token(&token).await {
+        Ok(Some(monitor)) => monitor,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    if !monitor.active {
+        return StatusCode::CONFLICT.into_response();
+    }
     let Some(scheduler) = &state.scheduler else {
         return (StatusCode::SERVICE_UNAVAILABLE, "Scheduler is disabled.").into_response();
     };
     match scheduler.handle_push(&token).await {
         Ok((_monitor, _recovered)) => (StatusCode::OK, "OK").into_response(),
-        Err(error) => (StatusCode::NOT_FOUND, format!("{error}")).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
 pub async fn overall_badge(State(state): State<AppState>) -> Response {
-    let snapshot = match status::build_snapshot(&state.store).await {
+    let snapshot = match state.snapshot().await {
         Ok(snapshot) => snapshot,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    badge_response(&snapshot, None)
+    badge_response(&snapshot.overall, None)
 }
 
 pub async fn monitor_badge(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -193,41 +221,31 @@ pub async fn monitor_badge(State(state): State<AppState>, Path(id): Path<String>
     let Some(id) = id else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let snapshot = match status::build_snapshot(&state.store).await {
-        Ok(snapshot) => snapshot,
+    let monitor = match state.store.monitor(id).await {
+        Ok(Some(monitor)) => monitor,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    let found = snapshot
-        .groups
-        .iter()
-        .flat_map(|group| group.monitors.iter())
-        .find(|monitor| monitor.id == id)
-        .cloned();
-    match found {
-        Some(monitor) => badge_response(&snapshot, Some(&monitor)),
-        None => StatusCode::NOT_FOUND.into_response(),
+    if !monitor.active {
+        return StatusCode::NOT_FOUND.into_response();
     }
+    let status = match state.store.is_monitor_in_maintenance(id).await {
+        Ok(true) => "maintenance".to_string(),
+        Ok(false) if monitor.monitor_type == "manual" => monitor.manual_status.clone(),
+        Ok(false) => monitor.last_status.clone(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    badge_response(&status, Some(&monitor.name))
 }
 
-fn badge_response(
-    snapshot: &StatusSnapshot,
-    monitor: Option<&crate::models::MonitorView>,
-) -> Response {
-    let (status, label) = match monitor {
-        Some(monitor) => (
-            monitor.status.clone(),
-            status_label(&monitor.status).to_string(),
-        ),
-        None => (
-            snapshot.overall.clone(),
-            match snapshot.overall.as_str() {
-                "operational" => "Operational".to_string(),
-                "down" => "Outage".to_string(),
-                "degraded" => "Degraded".to_string(),
-                "maintenance" => "Maintenance".to_string(),
-                other => status_label(other).to_string(),
-            },
-        ),
+fn badge_response(status: &str, monitor_name: Option<&str>) -> Response {
+    let status = status.to_string();
+    let label = match status.as_str() {
+        "operational" => "Operational".to_string(),
+        "down" => monitor_name.map_or("Outage".to_string(), |_| "Down".to_string()),
+        "degraded" => "Degraded".to_string(),
+        "maintenance" => "Maintenance".to_string(),
+        other => status_label(other).to_string(),
     };
     let colour = match status.as_str() {
         "up" | "operational" => "#22c55e",
@@ -294,20 +312,23 @@ pub async fn feed_xml(
     xml.push_str("<rss version=\"2.0\"><channel>");
     xml.push_str(&format!(
         "<title>{}</title><link>{}/</link><description>{}</description><language>en</language><lastBuildDate>{}</lastBuildDate>",
-        html_escape(&format!("{} · Status", config.title)),
-        html_escape(&base),
-        html_escape(&config.description),
+        xml_escape(&format!("{} · Status", config.title)),
+        xml_escape(&base),
+        xml_escape(&config.description),
         Utc::now().to_rfc2822()
     ));
     for item in &items {
         let (title, summary, date, guid, link) = feed_fields(item, &base);
+        let pub_date = parse_iso(&date)
+            .map(|value| value.to_rfc2822())
+            .unwrap_or_else(|| Utc::now().to_rfc2822());
         xml.push_str(&format!(
             "<item><title>{}</title><link>{}</link><guid isPermaLink=\"false\">{}</guid><pubDate>{}</pubDate><description>{}</description></item>",
-            html_escape(&title),
-            html_escape(&link),
-            html_escape(&guid),
-            date,
-            html_escape(&summary)
+            xml_escape(&title),
+            xml_escape(&link),
+            xml_escape(&guid),
+            pub_date,
+            xml_escape(&summary)
         ));
     }
     xml.push_str("</channel></rss>");

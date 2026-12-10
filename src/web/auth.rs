@@ -3,6 +3,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chrono::{Duration, Utc};
+use std::net::SocketAddr;
 
 use crate::models::SessionInfo;
 use crate::security::{SESSION_COOKIE, SESSION_DAYS, random_token};
@@ -61,10 +62,11 @@ pub async fn issue_session(
 
 pub fn session_cookie(state: &AppState, headers: &HeaderMap, raw_token: &str) -> String {
     let secure = state.config.secure_cookies
-        || headers
-            .get("x-forwarded-proto")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.eq_ignore_ascii_case("https"));
+        || (state.config.trust_proxy
+            && headers
+                .get("x-forwarded-proto")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.eq_ignore_ascii_case("https")));
     format!(
         "{SESSION_COOKIE}={raw_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
         SESSION_DAYS * 86_400,
@@ -74,10 +76,11 @@ pub fn session_cookie(state: &AppState, headers: &HeaderMap, raw_token: &str) ->
 
 pub fn clear_cookie(state: &AppState, headers: &HeaderMap) -> String {
     let secure = state.config.secure_cookies
-        || headers
-            .get("x-forwarded-proto")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.eq_ignore_ascii_case("https"));
+        || (state.config.trust_proxy
+            && headers
+                .get("x-forwarded-proto")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.eq_ignore_ascii_case("https")));
     format!(
         "{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{}",
         if secure { "; Secure" } else { "" }
@@ -112,21 +115,33 @@ pub async fn admin_guard(
             return Err(ApiError::forbidden("Invalid CSRF token."));
         }
     }
+    let is_mutation = matches!(
+        *request.method(),
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    );
     request.extensions_mut().insert(session);
-    Ok(next.run(request).await)
+    let mut response = next.run(request).await;
+    if is_mutation {
+        *state.snapshot_cache.lock().await = None;
+    }
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
-pub fn client_key(headers: &HeaderMap, trust_proxy: bool) -> String {
-    if trust_proxy {
-        if let Some(value) = headers
-            .get("x-forwarded-for")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split(',').next())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            return value.to_string();
-        }
+pub fn client_key(peer: SocketAddr, headers: &HeaderMap, trust_proxy: bool) -> String {
+    if !trust_proxy {
+        return peer.ip().to_string();
+    }
+    if let Some(value) = headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return value.to_string();
     }
     headers
         .get("x-real-ip")

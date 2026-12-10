@@ -18,6 +18,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin pulse \
     && mkdir -p /data \
+    && chmod 700 /data \
     && chown pulse:pulse /data
 COPY --from=builder /build/target/release/pulse /usr/local/bin/pulse
 USER pulse
@@ -28,5 +29,5 @@ ENV PULSE_HOST=0.0.0.0 \
 VOLUME ["/data"]
 EXPOSE 3001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:3001/healthz || exit 1
+    CMD curl -fsS "http://127.0.0.1:${PULSE_PORT:-3001}/healthz" || exit 1
 CMD ["pulse"]

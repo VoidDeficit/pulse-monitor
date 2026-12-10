@@ -26,11 +26,16 @@
         <svg class="icon theme-icon-dark" viewBox="0 0 24 24"><path d="M20.5 14.1A8.5 8.5 0 0 1 9.9 3.5 8.5 8.5 0 1 0 20.5 14.1Z"/></svg>
       </button>
       {% if status_page.show_subscribe %}
-      <button class="btn btn-primary btn-sm js-subscribe-open" type="button">
+      <button class="btn btn-primary btn-sm js-subscribe-open" type="button" aria-label="Subscribe to updates" title="Subscribe to updates">
         <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg>
         <span>Subscribe</span>
       </button>
       {% endif %}
     </div>
   </div>
+  <nav class="wrap mobile-nav" aria-label="Status pages">
+    <a href="/" class="{% if active_nav == 'status' %}active{% endif %}">Status</a>
+    <a href="/history" class="{% if active_nav == 'history' %}active{% endif %}">History</a>
+    <a href="/maintenance" class="{% if active_nav == 'maintenance' %}active{% endif %}">Maintenance</a>
+  </nav>
 </header>

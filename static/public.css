@@ -101,7 +101,7 @@ body.public::before {
 
 .public-nav a.active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: color-mix(in srgb, var(--accent) 62%, var(--fg));
 }
 
 .header-actions {
@@ -427,7 +427,7 @@ html.dark .theme-icon-dark {
   min-width: 0;
 }
 
-.group-title h3 {
+.group-title .group-name {
   font-size: 14.5px;
   font-weight: 650;
   letter-spacing: -0.02em;
@@ -459,10 +459,10 @@ html.dark .theme-icon-dark {
 }
 
 .group-status.status-up,
-.group-status.status-operational { color: var(--ok); }
-.group-status.status-down { color: var(--down); }
-.group-status.status-degraded { color: var(--degraded); }
-.group-status.status-maintenance { color: var(--maintenance); }
+.group-status.status-operational { color: color-mix(in srgb, var(--ok) 64%, var(--fg)); }
+.group-status.status-down { color: color-mix(in srgb, var(--down) 76%, var(--fg)); }
+.group-status.status-degraded { color: color-mix(in srgb, var(--degraded) 62%, var(--fg)); }
+.group-status.status-maintenance { color: color-mix(in srgb, var(--maintenance) 72%, var(--fg)); }
 
 .group-chevron {
   display: grid;
@@ -552,7 +552,7 @@ html.dark .theme-icon-dark {
 
 .bar {
   flex: 1 1 0;
-  min-width: 2px;
+  min-width: 0;
   border-radius: 2px;
   background: color-mix(in srgb, var(--fg) 8%, transparent);
   transition: transform 0.12s ease, filter 0.12s ease;
@@ -730,7 +730,11 @@ html.dark .theme-icon-dark {
 }
 
 .history-submeta span {
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+.detail-section .badge {
+  white-space: normal;
 }
 
 .history-meta {
@@ -818,6 +822,7 @@ html.dark .theme-icon-dark {
   margin-top: 5px;
   color: var(--muted-fg);
   font-size: 12.5px;
+  overflow-wrap: anywhere;
 }
 
 .detail-status {
@@ -835,6 +840,7 @@ html.dark .theme-icon-dark {
 .detail-status.status-down { background: color-mix(in srgb, var(--down) 12%, transparent); color: var(--down); }
 .detail-status.status-degraded { background: color-mix(in srgb, var(--degraded) 14%, transparent); color: var(--degraded); }
 .detail-status.status-maintenance { background: color-mix(in srgb, var(--maintenance) 12%, transparent); color: var(--maintenance); }
+.detail-status.status-pending { background: var(--muted); color: var(--muted-fg); }
 
 .detail-stats {
   display: grid;
@@ -886,8 +892,9 @@ html.dark .theme-icon-dark {
 }
 
 .detail-bars {
-  display: flex;
-  gap: 3px;
+  display: grid;
+  grid-template-columns: repeat(90, minmax(0, 1fr));
+  gap: 2px;
   height: 38px;
 }
 
@@ -1202,6 +1209,10 @@ html.dark .theme-icon-dark {
   }
 }
 
+.mobile-nav {
+  display: none;
+}
+
 @media (max-width: 760px) {
   .wrap,
   .wrap.narrow {
@@ -1209,6 +1220,31 @@ html.dark .theme-icon-dark {
   }
   .public-nav {
     display: none;
+  }
+  .mobile-nav {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 0 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .mobile-nav::-webkit-scrollbar {
+    display: none;
+  }
+  .mobile-nav a {
+    flex: none;
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    color: var(--muted-fg);
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  .mobile-nav a.active {
+    border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+    background: var(--accent-soft);
+    color: color-mix(in srgb, var(--accent) 62%, var(--fg));
   }
   .header-inner {
     min-height: 60px;
@@ -1233,7 +1269,7 @@ html.dark .theme-icon-dark {
     gap: 10px;
   }
   .history-meta {
-    display: none;
+    font-size: 9.5px;
   }
   .history-date strong {
     font-size: 14px;

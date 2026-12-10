@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS checks (
 );
 CREATE INDEX IF NOT EXISTS idx_checks_monitor_time ON checks(monitor_id, checked_at);
 CREATE INDEX IF NOT EXISTS idx_checks_time ON checks(checked_at);
+CREATE INDEX IF NOT EXISTS idx_checks_uptime ON checks(checked_at, in_maintenance, monitor_id, status);
 
 CREATE TABLE IF NOT EXISTS daily_stats (
     monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
@@ -168,6 +169,7 @@ CREATE TABLE IF NOT EXISTS notifications (
     config_json TEXT NOT NULL DEFAULT '{}',
     events_json TEXT NOT NULL DEFAULT '[]',
     active INTEGER NOT NULL DEFAULT 1,
+    global INTEGER NOT NULL DEFAULT 1,
     include_subscribers INTEGER NOT NULL DEFAULT 0,
     last_sent_at TEXT,
     last_error TEXT,

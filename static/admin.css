@@ -338,6 +338,7 @@ body.auth::before {
 }
 
 .panel {
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: 13px;
   background: color-mix(in srgb, var(--card) 92%, transparent);
@@ -382,6 +383,10 @@ body.auth::before {
   grid-template-columns: minmax(0, 1.6fr) minmax(300px, 0.8fr);
   gap: 14px;
   align-items: start;
+}
+
+.dashboard-grid > * {
+  min-width: 0;
 }
 
 .table-wrap {
@@ -902,16 +907,24 @@ body.auth::before {
 
 /* modal */
 .modal {
-  width: min(780px, calc(100% - 32px));
+  width: min(780px, calc(100% - 24px));
   max-height: min(90vh, 900px);
+  max-height: min(calc(100dvh - 24px), 900px);
 }
 
 .modal.modal-sm {
-  width: min(520px, calc(100% - 32px));
+  width: min(520px, calc(100% - 24px));
 }
 
 .modal .dialog-body {
-  max-height: calc(90vh - 146px);
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+
+.modal .dialog-foot {
+  flex: none;
+  flex-wrap: wrap;
 }
 
 .modal-form {

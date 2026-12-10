@@ -92,6 +92,7 @@ pub fn environment() -> Environment<'static> {
             "down" => "Outage",
             "degraded" => "Degraded",
             "maintenance" => "Maintenance",
+            "pending" => "Pending",
             _ => "Operational",
         }
     });
@@ -118,6 +119,11 @@ pub fn environment() -> Environment<'static> {
     });
     env.add_filter("time_hm", |value: Value| {
         format_datetime(value.as_str(), "%H:%M")
+    });
+    env.add_filter("urlencode", |value: Value| {
+        let encoded: String =
+            url::form_urlencoded::byte_serialize(value.as_str().unwrap_or("").as_bytes()).collect();
+        encoded
     });
     env.add_filter("truncate", |value: Value, length: Option<usize>| {
         truncate(value.as_str().unwrap_or(""), length.unwrap_or(120))

@@ -11,7 +11,7 @@ use crate::checks::{CheckResult, run_check, ssl_days_left};
 use crate::models::{Check, Monitor};
 use crate::notifications::{NotificationEvent, Notifier};
 use crate::store::Store;
-use crate::util::{humanize_ago, iso, now_iso, parse_iso, response_label, truncate};
+use crate::util::{iso, now_iso, parse_iso, response_label, truncate};
 
 #[derive(Clone)]
 pub struct Scheduler {
@@ -51,9 +51,12 @@ impl Scheduler {
                     }
                 }
                 _ = prune_ticker.tick() => {
-                    if let Err(error) = self.prune().await {
-                        warn!(error = %error, "prune job failed");
-                    }
+                    let scheduler = self.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = scheduler.prune().await {
+                            warn!(error = %error, "prune job failed");
+                        }
+                    });
                 }
             }
         }
@@ -81,8 +84,21 @@ impl Scheduler {
                     ),
                 )
             };
+            let monitor_ids: Vec<i64> = if item.affects_all {
+                self.store
+                    .list_monitors(false)
+                    .await?
+                    .into_iter()
+                    .map(|monitor| monitor.id)
+                    .collect()
+            } else {
+                item.monitors.iter().map(|monitor| monitor.id).collect()
+            };
             self.notifier
-                .dispatch(NotificationEvent::global(kind, title, message))
+                .dispatch_for_monitors(
+                    NotificationEvent::global(kind, title, message),
+                    &monitor_ids,
+                )
                 .await;
         }
 
@@ -137,8 +153,6 @@ impl Scheduler {
             {
                 return Ok(());
             }
-            let maintenance = self.store.maintenance_map().await?;
-            let in_maintenance = maintenance.contains_key(&monitor.id);
             let fetch_certificate =
                 monitor.monitor_type == "http" || monitor.monitor_type == "keyword";
             let fetch_certificate = fetch_certificate
@@ -155,8 +169,15 @@ impl Scheduler {
                     Ok(result) => result,
                     Err(_) => CheckResult::down(None, "Check timed out."),
                 };
-            self.process_result(&monitor, result, in_maintenance)
-                .await?;
+            let Some(latest) = self.store.monitor(monitor.id).await? else {
+                return Ok(());
+            };
+            if !latest.active {
+                return Ok(());
+            }
+            let maintenance = self.store.maintenance_map().await?;
+            let in_maintenance = maintenance.contains_key(&latest.id);
+            self.process_result(&latest, result, in_maintenance).await?;
             Ok(())
         }
         .await;
@@ -235,6 +256,11 @@ impl Scheduler {
                 None,
             )
             .await?;
+        let updated_monitor = self
+            .store
+            .monitor(monitor.id)
+            .await?
+            .unwrap_or_else(|| monitor.clone());
 
         if let Some(expiry) = &result.ssl_expiry {
             if let Some(days) = ssl_days_left(Some(expiry)) {
@@ -246,7 +272,7 @@ impl Scheduler {
                 if days <= monitor.ssl_warning_days && should_alert {
                     let event = NotificationEvent::monitor(
                         "ssl",
-                        monitor,
+                        &updated_monitor,
                         format!("TLS certificate expiring: {}", monitor.name),
                         format!(
                             "The TLS certificate for {} expires in {} day(s) ({}). Renew it before it expires.",
@@ -261,23 +287,15 @@ impl Scheduler {
             }
         }
 
-        if in_maintenance {
-            return Ok(());
-        }
-
         let monitor_name = monitor.name.clone();
-        if effective == "down" && previous != "down" {
-            if self
-                .store
-                .find_open_auto_incident(monitor.id)
-                .await?
-                .is_none()
-            {
+        let open_incident = self.store.find_open_auto_incident(monitor.id).await?;
+        if effective == "down" {
+            if !in_maintenance && open_incident.is_none() {
                 let title = format!("Monitor '{monitor_name}' is down");
                 let summary = format!(
                     "Automated checks could not reach {monitor_name}. We are investigating the outage."
                 );
-                if let Err(error) = self
+                match self
                     .store
                     .create_incident(
                         &title,
@@ -290,34 +308,61 @@ impl Scheduler {
                     )
                     .await
                 {
-                    warn!(monitor = %monitor_name, error = %error, "could not create incident");
+                    Ok(_) => {
+                        self.notifier
+                            .dispatch_for_monitors(
+                                NotificationEvent::global(
+                                    "incident_opened",
+                                    format!("Incident opened: {title}"),
+                                    summary.clone(),
+                                ),
+                                &[monitor.id],
+                            )
+                            .await;
+                    }
+                    Err(error) => {
+                        warn!(monitor = %monitor_name, error = %error, "could not create incident");
+                    }
                 }
+                let event = NotificationEvent::monitor(
+                    "down",
+                    &updated_monitor,
+                    format!("🔴 Monitor down: {monitor_name}"),
+                    format!(
+                        "{monitor_name} is down.\n\n{}\n\nResponse: {}",
+                        truncate(&result.message, 300),
+                        response_label(result.response_ms)
+                    ),
+                );
+                self.notifier.dispatch(event).await;
             }
-            let event = NotificationEvent::monitor(
-                "down",
-                monitor,
-                format!("🔴 Monitor down: {monitor_name}"),
-                format!(
-                    "{monitor_name} is down.\n\n{}\n\nResponse: {}",
-                    truncate(&result.message, 300),
-                    response_label(result.response_ms)
-                ),
-            );
-            self.notifier.dispatch(event).await;
-        } else if previous == "down" && effective != "down" {
-            let resolved = self
-                .store
-                .resolve_auto_incidents(
-                    monitor.id,
-                    "The service has recovered and checks are succeeding again.",
-                )
-                .await?;
-            if !resolved.is_empty() {
-                let updated_monitor = self
-                    .store
-                    .monitor(monitor.id)
+        } else {
+            let had_incident = open_incident.is_some();
+            let resolved = if had_incident {
+                self.store
+                    .resolve_auto_incidents(
+                        monitor.id,
+                        "The service has recovered and checks are succeeding again.",
+                    )
                     .await?
-                    .unwrap_or_else(|| monitor.clone());
+            } else {
+                Vec::new()
+            };
+            if had_incident {
+                self.notifier
+                    .dispatch_for_monitors(
+                        NotificationEvent::global(
+                            "incident_resolved",
+                            format!("Incident resolved: {monitor_name}"),
+                            format!(
+                                "{monitor_name} has recovered and checks are succeeding again."
+                            ),
+                        ),
+                        &[monitor.id],
+                    )
+                    .await;
+            }
+            if previous == "down" || !resolved.is_empty() {
                 let event = NotificationEvent::monitor(
                     "up",
                     &updated_monitor,
@@ -329,23 +374,27 @@ impl Scheduler {
                     ),
                 );
                 self.notifier.dispatch(event).await;
+            } else if !in_maintenance && effective == "degraded" && previous != "degraded" {
+                let event = NotificationEvent::monitor(
+                    "degraded",
+                    &updated_monitor,
+                    format!("🟡 Monitor degraded: {monitor_name}"),
+                    format!(
+                        "{monitor_name} is responding slowly.\n\n{}",
+                        truncate(&result.message, 300)
+                    ),
+                );
+                self.notifier.dispatch(event).await;
             }
-        } else if effective == "degraded" && previous != "degraded" {
-            let event = NotificationEvent::monitor(
-                "degraded",
-                monitor,
-                format!("🟡 Monitor degraded: {monitor_name}"),
-                format!(
-                    "{monitor_name} is responding slowly.\n\n{}",
-                    truncate(&result.message, 300)
-                ),
-            );
-            self.notifier.dispatch(event).await;
         }
         Ok(())
     }
 
     async fn watch_push(&self, monitor: &Monitor) -> anyhow::Result<()> {
+        let Some(monitor) = self.store.monitor(monitor.id).await? else {
+            return Ok(());
+        };
+        let monitor = &monitor;
         let now = Utc::now();
         let next = now + chrono::Duration::seconds(30.min(monitor.interval_seconds.max(10)));
         self.store
@@ -365,14 +414,61 @@ impl Scheduler {
         }
         let maintenance = self.store.maintenance_map().await?;
         let in_maintenance = maintenance.contains_key(&monitor.id);
-        if monitor.last_status == "down" {
+        let Some(fresh) = self.store.monitor(monitor.id).await? else {
+            return Ok(());
+        };
+        let fresh_last_push = fresh
+            .last_push_at
+            .as_deref()
+            .or(Some(fresh.created_at.as_str()))
+            .and_then(parse_iso);
+        if fresh_last_push.is_some_and(|last| (Utc::now() - last).num_seconds() <= grace) {
             return Ok(());
         }
-        let message = format!(
-            "No heartbeat received in {} (expected every {}).",
-            humanize_ago(monitor.last_push_at.as_deref()),
-            crate::util::humanize_duration(Some(monitor.interval_seconds))
-        );
+        let message = match monitor.last_push_at.as_deref() {
+            Some(last_push) => format!(
+                "No heartbeat received in {} (expected every {}).",
+                crate::util::humanize_ago(Some(last_push)),
+                crate::util::humanize_duration(Some(monitor.interval_seconds))
+            ),
+            None => format!(
+                "No heartbeat received yet (expected every {}).",
+                crate::util::humanize_duration(Some(monitor.interval_seconds))
+            ),
+        };
+        if monitor.last_status == "down" {
+            if !in_maintenance
+                && self
+                    .store
+                    .find_open_auto_incident(monitor.id)
+                    .await?
+                    .is_none()
+            {
+                let title = format!("Monitor '{}' is down", monitor.name);
+                self.store
+                    .create_incident(
+                        &title,
+                        "The push monitor stopped receiving heartbeats. We are investigating.",
+                        "minor",
+                        "investigating",
+                        &[monitor.id],
+                        true,
+                        Some("Automated monitoring stopped receiving heartbeats. We are investigating."),
+                    )
+                    .await?;
+                self.notifier
+                    .dispatch_for_monitors(
+                        NotificationEvent::global(
+                            "incident_opened",
+                            format!("Incident opened: {title}"),
+                            "The push monitor stopped receiving heartbeats.",
+                        ),
+                        &[monitor.id],
+                    )
+                    .await;
+            }
+            return Ok(());
+        }
         self.store
             .save_check(
                 monitor.id,
@@ -399,6 +495,11 @@ impl Scheduler {
                 None,
             )
             .await?;
+        let updated_monitor = self
+            .store
+            .monitor(monitor.id)
+            .await?
+            .unwrap_or_else(|| monitor.clone());
         if !in_maintenance
             && self
                 .store
@@ -406,10 +507,12 @@ impl Scheduler {
                 .await?
                 .is_none()
         {
+            let title = format!("Monitor '{}' is down", monitor.name);
+            let summary = "The push monitor stopped receiving heartbeats. We are investigating.";
             self.store
                 .create_incident(
-                    &format!("Monitor '{}' is down", monitor.name),
-                    "The push monitor stopped receiving heartbeats. We are investigating.",
+                    &title,
+                    summary,
                     "minor",
                     "investigating",
                     &[monitor.id],
@@ -419,9 +522,19 @@ impl Scheduler {
                     ),
                 )
                 .await?;
+            self.notifier
+                .dispatch_for_monitors(
+                    NotificationEvent::global(
+                        "incident_opened",
+                        format!("Incident opened: {title}"),
+                        summary,
+                    ),
+                    &[monitor.id],
+                )
+                .await;
             let event = NotificationEvent::monitor(
                 "down",
-                monitor,
+                &updated_monitor,
                 format!("🔴 Monitor down: {}", monitor.name),
                 message,
             );
@@ -437,8 +550,10 @@ impl Scheduler {
         if !monitor.active {
             return Err(anyhow::anyhow!("This push monitor is paused."));
         }
+        let maintenance = self.store.maintenance_map().await?;
+        let in_maintenance = maintenance.contains_key(&monitor.id);
         let previous = monitor.last_status.clone();
-        self.store.record_push(monitor.id, 0.0).await?;
+        self.store.record_push(monitor.id, in_maintenance).await?;
         self.store
             .update_monitor_state(
                 monitor.id,
@@ -449,29 +564,42 @@ impl Scheduler {
                     &(Utc::now() + chrono::Duration::seconds(monitor.interval_seconds))
                 )),
                 Some(&now_iso()),
-                Some(0.0),
+                None,
                 None,
                 None,
                 None,
                 Some(&now_iso()),
             )
             .await?;
-        let maintenance = self.store.maintenance_map().await?;
-        let in_maintenance = maintenance.contains_key(&monitor.id);
-        if !in_maintenance && previous == "down" {
-            let resolved = self
-                .store
-                .resolve_auto_incidents(monitor.id, "The push heartbeat has resumed.")
-                .await?;
-            if !resolved.is_empty() {
-                let event = NotificationEvent::monitor(
-                    "up",
-                    &monitor,
-                    format!("🟢 Monitor recovered: {}", monitor.name),
-                    "Push heartbeats have resumed.".to_string(),
-                );
-                self.notifier.dispatch(event).await;
-            }
+        let resolved = self
+            .store
+            .resolve_auto_incidents(monitor.id, "The push heartbeat has resumed.")
+            .await?;
+        let updated_monitor = self
+            .store
+            .monitor(monitor.id)
+            .await?
+            .unwrap_or_else(|| monitor.clone());
+        if !resolved.is_empty() {
+            self.notifier
+                .dispatch_for_monitors(
+                    NotificationEvent::global(
+                        "incident_resolved",
+                        format!("Incident resolved: {}", monitor.name),
+                        "Push heartbeats have resumed.".to_string(),
+                    ),
+                    &[monitor.id],
+                )
+                .await;
+        }
+        if !resolved.is_empty() || previous == "down" {
+            let event = NotificationEvent::monitor(
+                "up",
+                &updated_monitor,
+                format!("🟢 Monitor recovered: {}", monitor.name),
+                "Push heartbeats have resumed.".to_string(),
+            );
+            self.notifier.dispatch(event).await;
         }
         let updated = self
             .store
@@ -497,9 +625,11 @@ impl Scheduler {
                 entry.insert(());
                 let scheduler = self.clone();
                 tokio::spawn(async move {
+                    let permit = scheduler.semaphore.clone().acquire_owned().await;
                     if let Err(error) = scheduler.execute_monitor(monitor_id).await {
                         warn!(monitor_id, error = %error, "manual check failed");
                     }
+                    drop(permit);
                 });
                 Ok(true)
             }

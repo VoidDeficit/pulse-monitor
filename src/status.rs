@@ -41,6 +41,8 @@ pub async fn build_snapshot(store: &Store) -> anyhow::Result<StatusSnapshot> {
         })
         .collect();
     views.sort_by_key(|view| view.name.to_lowercase());
+    let view_map: HashMap<i64, MonitorView> =
+        views.iter().cloned().map(|view| (view.id, view)).collect();
 
     let mut group_views: Vec<GroupView> = Vec::new();
     for group in groups {
@@ -84,7 +86,7 @@ pub async fn build_snapshot(store: &Store) -> anyhow::Result<StatusSnapshot> {
     let mut ungrouped: Vec<MonitorView> = monitors
         .iter()
         .filter(|monitor| monitor.group_id.is_none())
-        .filter_map(|monitor| views.iter().find(|view| view.id == monitor.id).cloned())
+        .filter_map(|monitor| view_map.get(&monitor.id).cloned())
         .collect();
     if !ungrouped.is_empty() {
         ungrouped.sort_by_key(|item| item.name.to_lowercase());
@@ -101,15 +103,26 @@ pub async fn build_snapshot(store: &Store) -> anyhow::Result<StatusSnapshot> {
 
     let counts = count_statuses(&views);
     let overall = overall_status(&counts, &views);
-    let description = if counts.total == 0 {
-        "No monitors are configured yet. Add your first check from the admin dashboard.".to_string()
+    let (headline, description) = if counts.total == 0 {
+        (
+            "No monitors configured yet.".to_string(),
+            "Add your first check from the admin dashboard.".to_string(),
+        )
+    } else if overall == "pending" {
+        (
+            "Monitoring is starting.".to_string(),
+            "The first checks are still running. Live data will appear here shortly.".to_string(),
+        )
     } else {
-        overall_description(&overall, counts.total as usize)
+        (
+            overall_label(&overall).to_string(),
+            overall_description(&overall, counts.total as usize),
+        )
     };
 
     Ok(StatusSnapshot {
         overall: overall.clone(),
-        headline: overall_label(&overall).to_string(),
+        headline,
         description,
         updated_at: now_iso(),
         counts,
@@ -131,10 +144,11 @@ pub async fn build_monitor_detail(
         return Ok(None);
     }
     let maintenance_map = store.maintenance_map().await?;
-    let uptime_24h = store.uptime_24h_map().await?.get(&monitor.id).copied();
-    let uptime_7d = store.uptime_map(7).await?.get(&monitor.id).copied();
-    let uptime_30d = store.uptime_map(30).await?.get(&monitor.id).copied();
-    let uptime_90d = store.uptime_map(90).await?.get(&monitor.id).copied();
+    let since_24h = iso(&(Utc::now() - ChronoDuration::hours(24)));
+    let uptime_24h = store.uptime_checks(monitor.id, &since_24h).await?;
+    let uptime_7d = store.uptime_for_monitor(monitor.id, 7).await?;
+    let uptime_30d = store.uptime_for_monitor(monitor.id, 30).await?;
+    let uptime_90d = store.uptime_for_monitor(monitor.id, 90).await?;
     let history = store.daily_history(monitor.id, 90).await?;
     let view = monitor_view(
         &monitor,
@@ -198,6 +212,7 @@ pub fn monitor_view(
         status,
         response_ms: monitor.last_response_ms,
         last_checked_at: monitor.last_checked_at.clone(),
+        interval_seconds: monitor.interval_seconds,
         ssl_expiry: monitor.ssl_expiry.clone(),
         uptime_24h,
         uptime_7d,
@@ -282,7 +297,7 @@ fn overall_status(counts: &StatusCounts, views: &[MonitorView]) -> String {
         return "maintenance".to_string();
     }
     if active.iter().all(|view| view.status == "pending") {
-        return "operational".to_string();
+        return "pending".to_string();
     }
     "operational".to_string()
 }

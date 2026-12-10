@@ -32,16 +32,16 @@
         <label for="subscribe-website">Website</label>
         <input id="subscribe-website" name="website" tabindex="-1" autocomplete="off">
       </div>
-      <div id="subscribe-error" class="form-error" hidden></div>
+      <div id="subscribe-error" class="form-error" role="alert" hidden></div>
       <button class="btn btn-primary btn-block" type="submit" id="subscribe-submit">Subscribe</button>
       <p class="subscribe-note">Your address is only used for status updates. Every email includes a one-click unsubscribe link.</p>
     </form>
-    <div id="subscribe-success" hidden>
+    <div id="subscribe-success" role="status" hidden>
       <div class="empty-state" style="border-style:solid">
         <div class="empty-icon">
           <svg class="icon" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg>
         </div>
-        <h3>You're subscribed</h3>
+        <h3 tabindex="-1" id="subscribe-success-title">You're subscribed</h3>
         <p>We'll let you know when something changes. You can unsubscribe from any email.</p>
       </div>
     </div>

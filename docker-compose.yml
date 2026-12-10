@@ -15,7 +15,7 @@ services:
       # PULSE_TRUST_PROXY: "true"
       # PULSE_BASE_URL: "https://status.example.com"
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3001/healthz"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:$${PULSE_PORT:-3001}/healthz || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -23,3 +23,4 @@ services:
 
 volumes:
   pulse-data:
+    name: pulse-data

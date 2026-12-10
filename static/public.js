@@ -194,6 +194,7 @@ function setupSubscribe() {
       if (!response.ok) throw new Error(payload.error || "Could not subscribe right now.");
       form.hidden = true;
       $("#subscribe-success").hidden = false;
+      $("#subscribe-success-title")?.focus();
     } catch (error) {
       errorBox.textContent = error.message;
       errorBox.hidden = false;
@@ -204,15 +205,16 @@ function setupSubscribe() {
   });
 }
 
-function detailHead({ eyebrow, title, status, subtitle }) {
+let dialogRequestId = 0;
+
+function detailHead({ eyebrow, status, label, subtitle }) {
   return `
     <div class="detail-head">
       <div>
         <span class="eyebrow">${esc(eyebrow)}</span>
-        <h2 class="detail-title">${esc(title)}</h2>
         ${subtitle ? `<p class="detail-subtitle">${esc(subtitle)}</p>` : ""}
       </div>
-      <span class="detail-status status-${esc(status)}"><span class="status-dot status-${esc(status)}"></span>${esc(STATUS_LABELS[status] || status)}</span>
+      <span class="detail-status status-${esc(status)}"><span class="status-dot status-${esc(status)}"></span>${esc(label || STATUS_LABELS[status] || status)}</span>
     </div>`;
 }
 
@@ -228,12 +230,20 @@ function monitorDialogContent(detail) {
     ["Uptime 90d", fmtPct(uptime)],
   ];
   const lastCheck = monitor.last_checked_at ? fmtUtc(monitor.last_checked_at) : "Never";
+  const sslDays = detail.ssl_days_left;
+  const sslLeft = typeof sslDays === "number"
+    ? sslDays < 0
+      ? "expired"
+      : sslDays === 1
+        ? "1 day left"
+        : `${sslDays} days left`
+    : "";
   const ssl = detail.ssl_expiry
-    ? `${fmtUtc(detail.ssl_expiry, false)}${typeof detail.ssl_days_left === "number" ? ` · ${detail.ssl_days_left} days left` : ""}`
+    ? `${fmtUtc(detail.ssl_expiry, false)}${sslLeft ? ` · ${sslLeft}` : ""}`
     : "Not available";
   const responseChecks = checks.filter((check) => typeof check.response_ms === "number").reverse();
   let chart = `<div class="chart-empty">No response time samples yet.</div>`;
-  if (responseChecks.length > 1) {
+  if (responseChecks.length >= 1) {
     const width = 640;
     const height = 110;
     const pad = 8;
@@ -265,7 +275,6 @@ function monitorDialogContent(detail) {
   return `
     ${detailHead({
       eyebrow: monitor.type === "manual" ? "Manual component" : `${monitor.type} monitor`,
-      title: monitor.name,
       status: monitor.status,
       subtitle: monitor.description || `Last check ${lastCheck}`,
     })}
@@ -290,7 +299,7 @@ function monitorDialogContent(detail) {
       <div class="chart-wrap">${chart}</div>
     </div>
     <div class="detail-section">
-      <h4>Recent checks <span>${checks.length} shown</span></h4>
+      <h4>Recent checks <span>${Math.min(14, checks.length)} of ${checks.length} shown</span></h4>
       <div class="checks-list">${checkRows}</div>
     </div>`;
 }
@@ -298,17 +307,21 @@ function monitorDialogContent(detail) {
 async function showMonitor(id) {
   const dialog = $("#detail-dialog");
   const body = $("#detail-dialog-body");
+  const requestId = ++dialogRequestId;
   openDialog(dialog);
   body.innerHTML = `<div class="empty-panel"><div class="is-loading" style="margin:0 auto 10px"></div>Loading monitor…</div>`;
   try {
     const response = await fetch(`/api/monitors/${encodeURIComponent(id)}`);
     if (!response.ok) throw new Error("Monitor not found.");
     const detail = await response.json();
+    if (requestId !== dialogRequestId || !dialog.open) return;
     $("#detail-dialog-eyebrow").textContent = "Monitor detail";
     $("#detail-dialog-title").textContent = detail.monitor.name;
     body.innerHTML = monitorDialogContent(detail);
   } catch (error) {
-    body.innerHTML = `<div class="form-error">${esc(error.message)}</div>`;
+    if (requestId === dialogRequestId && dialog.open) {
+      body.innerHTML = `<div class="form-error">${esc(error.message)}</div>`;
+    }
   }
 }
 
@@ -325,8 +338,8 @@ function incidentDialogContent(incident) {
   return `
     ${detailHead({
       eyebrow: incident.auto ? "Automated incident" : "Incident",
-      title: incident.title,
       status: statusClass,
+      label: incident.status === "resolved" ? "Resolved" : INCIDENT_LABELS[incident.status] || incident.status,
       subtitle: `${fmtUtc(incident.started_at)} · ${fmtDuration(incident.duration_seconds)}${incident.resolved_at ? " · Resolved" : " · Ongoing"}`,
     })}
     <div class="detail-stats" style="grid-template-columns:repeat(3,minmax(0,1fr))">
@@ -348,17 +361,21 @@ function incidentDialogContent(incident) {
 async function showIncident(id) {
   const dialog = $("#detail-dialog");
   const body = $("#detail-dialog-body");
+  const requestId = ++dialogRequestId;
   openDialog(dialog);
   body.innerHTML = `<div class="empty-panel"><div class="is-loading" style="margin:0 auto 10px"></div>Loading incident…</div>`;
   try {
     const response = await fetch(`/api/incidents/${encodeURIComponent(id)}`);
     if (!response.ok) throw new Error("Incident not found.");
     const incident = await response.json();
+    if (requestId !== dialogRequestId || !dialog.open) return;
     $("#detail-dialog-eyebrow").textContent = "Incident detail";
     $("#detail-dialog-title").textContent = incident.title;
     body.innerHTML = incidentDialogContent(incident);
   } catch (error) {
-    body.innerHTML = `<div class="form-error">${esc(error.message)}</div>`;
+    if (requestId === dialogRequestId && dialog.open) {
+      body.innerHTML = `<div class="form-error">${esc(error.message)}</div>`;
+    }
   }
 }
 
@@ -375,8 +392,8 @@ function maintenanceDialogContent(item) {
   return `
     ${detailHead({
       eyebrow: "Maintenance window",
-      title: item.title,
       status: statusClass,
+      label: item.effective_status === "completed" ? "Completed" : item.effective_status === "in_progress" ? "In progress" : "Scheduled",
       subtitle: `${fmtUtc(item.start_at)} → ${fmtUtc(item.end_at)}`,
     })}
     ${item.summary ? `<p class="muted" style="white-space:pre-line;font-size:12.5px">${esc(item.summary)}</p>` : ""}
@@ -393,17 +410,21 @@ function maintenanceDialogContent(item) {
 async function showMaintenance(id) {
   const dialog = $("#detail-dialog");
   const body = $("#detail-dialog-body");
+  const requestId = ++dialogRequestId;
   openDialog(dialog);
   body.innerHTML = `<div class="empty-panel"><div class="is-loading" style="margin:0 auto 10px"></div>Loading maintenance…</div>`;
   try {
     const response = await fetch(`/api/maintenance/${encodeURIComponent(id)}`);
     if (!response.ok) throw new Error("Maintenance window not found.");
     const item = await response.json();
+    if (requestId !== dialogRequestId || !dialog.open) return;
     $("#detail-dialog-eyebrow").textContent = "Maintenance detail";
     $("#detail-dialog-title").textContent = item.title;
     body.innerHTML = maintenanceDialogContent(item);
   } catch (error) {
-    body.innerHTML = `<div class="form-error">${esc(error.message)}</div>`;
+    if (requestId === dialogRequestId && dialog.open) {
+      body.innerHTML = `<div class="form-error">${esc(error.message)}</div>`;
+    }
   }
 }
 
@@ -450,6 +471,7 @@ function setupLiveStatus() {
   if (!groupsRoot && !$("#overall-headline")) return;
   let incidentCount = $$(".alert-banner:not(.maintenance)").length;
   let maintenanceCount = $$(".alert-banner.maintenance").length;
+  const initialMonitorIds = new Set($$("[data-monitor-id]").map((row) => String(row.dataset.monitorId)));
   let initialised = false;
   let busy = false;
   async function refresh() {
@@ -486,10 +508,19 @@ function setupLiveStatus() {
         const responseTime = row.querySelector("[data-response]");
         if (responseTime) responseTime.textContent = fmtMs(monitor.response_ms);
       });
+      const nextMonitorIds = new Set(byId.keys());
+      const membershipChanged =
+        nextMonitorIds.size !== initialMonitorIds.size ||
+        [...nextMonitorIds].some((id) => !initialMonitorIds.has(id)) ||
+        [...initialMonitorIds].some((id) => !nextMonitorIds.has(id));
       if (initialised) {
         const nextIncidents = snapshot.incidents.length;
         const nextMaintenance = snapshot.maintenances.length;
-        if (nextIncidents !== incidentCount || nextMaintenance !== maintenanceCount) {
+        if (
+          membershipChanged ||
+          nextIncidents !== incidentCount ||
+          nextMaintenance !== maintenanceCount
+        ) {
           setTimeout(() => window.location.reload(), 350);
         }
       }
@@ -574,5 +605,9 @@ setupGroups();
 setupSubscribe();
 setupDetailLinks();
 setupLiveStatus();
-setupHistoryFilters();
 setupMobileNav();
+
+const monitorParam = new URLSearchParams(window.location.search).get("monitor");
+if (monitorParam && document.body.dataset.page === "status") {
+  setTimeout(() => showMonitor(monitorParam), 150);
+}

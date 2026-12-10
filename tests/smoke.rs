@@ -1,6 +1,8 @@
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use pulse_monitor::config::Config;
@@ -22,6 +24,7 @@ fn config(data_dir: PathBuf) -> Config {
         workers: 2,
         log_filter: "warn".to_string(),
         base_url: String::new(),
+        setup_token: "test-token".to_string(),
     }
 }
 
@@ -48,7 +51,7 @@ async fn public_and_admin_flow() {
     assert!(html.contains("Pulse"));
     assert!(html.contains("No monitors yet"));
 
-    let form = "site_title=Test+Status&username=admin&password=correct-horse-battery&password_confirm=correct-horse-battery";
+    let form = "setup_token=test-token&site_title=Test+Status&username=admin&password=correct-horse-battery&password_confirm=correct-horse-battery";
     let response = app
         .clone()
         .oneshot(
@@ -56,6 +59,7 @@ async fn public_and_admin_flow() {
                 .method("POST")
                 .uri("/setup")
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))))
                 .body(Body::from(form))
                 .unwrap(),
         )

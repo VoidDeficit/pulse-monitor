@@ -11,6 +11,7 @@ use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use tower_http::compression::CompressionLayer;
+use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 use tracing::error;
 
@@ -37,7 +38,11 @@ pub struct AppState {
     pub config: Config,
     pub templates: Arc<minijinja::Environment<'static>>,
     pub login_limiter: Arc<RateLimiter>,
+    pub login_ip_limiter: Arc<RateLimiter>,
     pub subscribe_limiter: Arc<RateLimiter>,
+    pub setup_lock: Arc<tokio::sync::Mutex<()>>,
+    pub dummy_password_hash: Arc<String>,
+    pub snapshot_cache: Arc<tokio::sync::Mutex<Option<(Instant, crate::models::StatusSnapshot)>>>,
     pub started_at: DateTime<Utc>,
     pub started_instant: Instant,
 }
@@ -56,10 +61,29 @@ impl AppState {
             config,
             templates: Arc::new(render::environment()),
             login_limiter: Arc::new(RateLimiter::new(8, std::time::Duration::from_secs(300))),
+            login_ip_limiter: Arc::new(RateLimiter::new(30, std::time::Duration::from_secs(300))),
             subscribe_limiter: Arc::new(RateLimiter::new(12, std::time::Duration::from_secs(600))),
+            setup_lock: Arc::new(tokio::sync::Mutex::new(())),
+            dummy_password_hash: Arc::new(
+                crate::security::hash_password("pulse-timing-placeholder")
+                    .unwrap_or_else(|_| "invalid".to_string()),
+            ),
+            snapshot_cache: Arc::new(tokio::sync::Mutex::new(None)),
             started_at: Utc::now(),
             started_instant: Instant::now(),
         }
+    }
+
+    pub async fn snapshot(&self) -> anyhow::Result<crate::models::StatusSnapshot> {
+        let mut cache = self.snapshot_cache.lock().await;
+        if let Some((created, snapshot)) = cache.as_ref() {
+            if created.elapsed() < std::time::Duration::from_secs(5) {
+                return Ok(snapshot.clone());
+            }
+        }
+        let snapshot = crate::status::build_snapshot(&self.store).await?;
+        *cache = Some((Instant::now(), snapshot.clone()));
+        Ok(snapshot)
     }
 }
 
@@ -107,6 +131,19 @@ impl ApiError {
 
 impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
+        if let Some(validation) = error.downcast_ref::<crate::errors::ValidationError>() {
+            return Self::bad_request(validation.0.clone());
+        }
+        if let Some(missing) = error.downcast_ref::<crate::errors::NotFoundError>() {
+            return Self::not_found(missing.0.clone());
+        }
+        let text = error.to_string();
+        if text.contains("FOREIGN KEY constraint failed") {
+            return Self::bad_request("A referenced record does not exist.");
+        }
+        if text.contains("UNIQUE constraint failed") {
+            return Self::bad_request("That value is already in use.");
+        }
         error!(error = %error, "request failed");
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -122,6 +159,18 @@ impl From<minijinja::Error> for ApiError {
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not render the page.",
         )
+    }
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        anyhow::Error::new(error).into()
+    }
+}
+
+impl From<std::io::Error> for ApiError {
+    fn from(error: std::io::Error) -> Self {
+        anyhow::Error::new(error).into()
     }
 }
 
@@ -236,6 +285,7 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(pages::status_page))
         .route("/history", get(pages::history_page))
         .route("/maintenance", get(pages::maintenance_page))
+        .route("/monitor/{id}", get(pages::monitor_redirect))
         .route("/login", get(pages::login_page).post(pages::login_submit))
         .route("/setup", get(pages::setup_page).post(pages::setup_submit))
         .route("/admin", get(pages::admin_page))
@@ -261,12 +311,17 @@ pub fn router(state: AppState) -> Router {
         .nest("/api/admin", admin_api)
         .fallback(fallback)
         .with_state(state.clone())
-        .layer(middleware::from_fn(origin_guard))
+        .layer(middleware::from_fn_with_state(state.clone(), origin_guard))
+        .layer(middleware::from_fn(api_response_guard))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security_headers,
         ))
         .layer(CompressionLayer::new())
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            std::time::Duration::from_secs(30),
+        ))
         .layer(TraceLayer::new_for_http())
 }
 
@@ -377,7 +432,7 @@ async fn security_headers(
     response
 }
 
-async fn origin_guard(request: Request, next: Next) -> Response {
+async fn origin_guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
     if matches!(
         *request.method(),
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
@@ -392,11 +447,15 @@ async fn origin_guard(request: Request, next: Next) -> Response {
                 .get(header::HOST)
                 .and_then(|value| value.to_str().ok())
                 .unwrap_or("");
-            let forwarded = request
-                .headers()
-                .get("x-forwarded-host")
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or("");
+            let forwarded = if state.config.trust_proxy {
+                request
+                    .headers()
+                    .get("x-forwarded-host")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("")
+            } else {
+                ""
+            };
             let origin_host = origin
                 .split("://")
                 .nth(1)
@@ -444,5 +503,53 @@ pub fn no_store(response: &mut Response) {
 pub fn html_response(body: Html<String>) -> Response {
     let mut response = body.into_response();
     no_store(&mut response);
+    response
+}
+
+async fn api_response_guard(request: Request, next: Next) -> Response {
+    let path = request.uri().path().to_string();
+    let mut response = next.run(request).await;
+    if path.starts_with("/api/")
+        || path == "/unsubscribe"
+        || path.starts_with("/monitor/")
+        || path == "/"
+        || path == "/history"
+        || path == "/maintenance"
+    {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    if path.starts_with("/api/")
+        && matches!(
+            response.status(),
+            StatusCode::BAD_REQUEST
+                | StatusCode::UNSUPPORTED_MEDIA_TYPE
+                | StatusCode::UNPROCESSABLE_ENTITY
+        )
+    {
+        let is_json = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("application/json"));
+        if !is_json {
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap_or_default();
+            let message = String::from_utf8_lossy(&body).trim().to_string();
+            response = (
+                status,
+                Json(json!({
+                    "error": if message.is_empty() { "Request rejected.".to_string() } else { message }
+                })),
+            )
+                .into_response();
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        }
+    }
     response
 }

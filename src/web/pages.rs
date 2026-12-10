@@ -1,10 +1,11 @@
 use axum::Json;
-use axum::extract::{Extension, Form, Query, State};
+use axum::extract::{ConnectInfo, Extension, Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use chrono::Datelike;
 use serde::Deserialize;
 use serde_json::json;
+use std::net::SocketAddr;
 use tracing::error;
 
 use crate::models::{LoginForm, SetupForm, StatusPagePayload};
@@ -33,7 +34,7 @@ pub async fn status_page(
     Extension(nonce): Extension<Nonce>,
     headers: HeaderMap,
 ) -> Result<Html<String>, ApiError> {
-    let snapshot = status::build_snapshot(&state.store).await?;
+    let snapshot = state.snapshot().await?;
     let config = state.store.status_page().await?;
     let recent = state.store.recent_history(5).await?;
     let base = public_base(&state, &headers).await;
@@ -44,6 +45,7 @@ pub async fn status_page(
         "nonce": nonce.0,
         "asset_version": env!("CARGO_PKG_VERSION"),
         "accent": config.accent,
+        "accent_fg": crate::util::contrast_fg(&config.accent),
         "theme_color": "#fafafa",
         "body_class": "public",
         "page_key": "status",
@@ -120,26 +122,29 @@ async fn render_history(
     let maintenance_count = state.store.count_maintenance().await?;
     let config = state.store.status_page().await?;
     let base = public_base(&state, &headers).await;
-    let (page_title, nav, heading) = if maintenance_page {
+    let (page_title, nav, heading, canonical_path) = if maintenance_page {
         (
             format!("Maintenance history · {}", config.title),
             "maintenance",
             "Maintenance history",
+            "/maintenance",
         )
     } else {
         (
             format!("History · {}", config.title),
             "history",
-            "Incident history",
+            "History",
+            "/history",
         )
     };
     let context = json!({
         "page_title": page_title,
         "page_description": format!("Incident and maintenance history for {}.", config.title),
-        "canonical": format!("{base}/history"),
+        "canonical": format!("{base}{canonical_path}"),
         "nonce": nonce.0,
         "asset_version": env!("CARGO_PKG_VERSION"),
         "accent": config.accent,
+        "accent_fg": crate::util::contrast_fg(&config.accent),
         "theme_color": "#fafafa",
         "body_class": "public",
         "page_key": "history",
@@ -202,13 +207,37 @@ pub async fn login_submit(
     State(state): State<AppState>,
     Extension(nonce): Extension<Nonce>,
     headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Form(form): Form<LoginForm>,
 ) -> Response {
+    let normalized_username: String = form
+        .username
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .take(64)
+        .collect();
     let key = format!(
         "login:{}:{}",
-        client_key(&headers, state.config.trust_proxy),
-        form.username.to_ascii_lowercase()
+        client_key(peer, &headers, state.config.trust_proxy),
+        normalized_username
     );
+    let ip_key = format!(
+        "login-ip:{}",
+        client_key(peer, &headers, state.config.trust_proxy)
+    );
+    if !state.login_ip_limiter.check(&ip_key).allowed {
+        return render_login(
+            &state,
+            &nonce,
+            form.next.as_deref().unwrap_or(""),
+            "Too many attempts. Try again later.",
+            &form.username,
+            StatusCode::TOO_MANY_REQUESTS,
+        )
+        .await
+        .unwrap_or_else(|error| error.into_response());
+    }
     let limit = state.login_limiter.check(&key);
     if !limit.allowed {
         return match render_login(
@@ -242,6 +271,11 @@ pub async fn login_submit(
         }
     };
     let Some(user) = user else {
+        let password = form.password.clone();
+        let dummy_hash = state.dummy_password_hash.clone();
+        let _ =
+            tokio::task::spawn_blocking(move || verify_password(&password, dummy_hash.as_str()))
+                .await;
         return render_login(
             &state,
             &nonce,
@@ -271,6 +305,7 @@ pub async fn login_submit(
         .unwrap_or_else(|error| error.into_response());
     }
     state.login_limiter.reset(&key);
+    let _ = state.store.cleanup_sessions().await;
     match issue_session(&state, &headers, user.id).await {
         Ok(session) => {
             redirect_with_cookie(&safe_next(form.next.as_deref()), &session.cookie).await
@@ -306,6 +341,7 @@ async fn render_login(
         "nonce": nonce.0,
         "asset_version": env!("CARGO_PKG_VERSION"),
         "accent": config.accent,
+        "accent_fg": crate::util::contrast_fg(&config.accent),
         "theme_color": "#fafafa",
         "body_class": "auth",
         "page_key": "login",
@@ -349,8 +385,44 @@ pub async fn setup_submit(
     State(state): State<AppState>,
     Extension(nonce): Extension<Nonce>,
     headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Form(form): Form<SetupForm>,
 ) -> Response {
+    if state.store.is_setup_complete().await.unwrap_or(false) {
+        return Redirect::to("/login").into_response();
+    }
+    let limit_key = format!(
+        "setup:{}",
+        client_key(peer, &headers, state.config.trust_proxy)
+    );
+    let limit = state.login_limiter.check(&limit_key);
+    if !limit.allowed {
+        return render_setup(
+            &state,
+            &nonce,
+            &form.site_title,
+            &form.username,
+            "Too many setup attempts. Try again later.",
+            StatusCode::TOO_MANY_REQUESTS,
+        )
+        .await
+        .unwrap_or_else(|error| error.into_response());
+    }
+    if form.setup_token.trim().is_empty()
+        || !constant_time_eq(form.setup_token.trim(), state.config.setup_token.trim())
+    {
+        return render_setup(
+            &state,
+            &nonce,
+            &form.site_title,
+            &form.username,
+            "Invalid setup token. Check the server logs for the token printed at startup.",
+            StatusCode::FORBIDDEN,
+        )
+        .await
+        .unwrap_or_else(|error| error.into_response());
+    }
+    let _guard = state.setup_lock.lock().await;
     if state.store.is_setup_complete().await.unwrap_or(false) {
         return Redirect::to("/login").into_response();
     }
@@ -452,6 +524,7 @@ async fn render_setup(
         "nonce": nonce.0,
         "asset_version": env!("CARGO_PKG_VERSION"),
         "accent": config.accent,
+        "accent_fg": crate::util::contrast_fg(&config.accent),
         "theme_color": "#fafafa",
         "body_class": "auth",
         "page_key": "setup",
@@ -476,6 +549,10 @@ async fn render_setup(
         header::HeaderValue::from_static("no-store"),
     );
     Ok(response)
+}
+
+pub async fn monitor_redirect(Path(id): Path<i64>) -> Redirect {
+    Redirect::to(&format!("/?monitor={id}"))
 }
 
 pub async fn admin_page(
@@ -519,9 +596,16 @@ async fn build_admin_page(
     let notifications = state.store.list_notifications(false).await?;
     let stats = state.store.dashboard_stats().await?;
     let base = public_base(state, headers).await;
+    let notification_map = state.store.monitor_notification_map().await?;
     let mut monitor_values = Vec::new();
     for monitor in &monitors {
-        monitor_values.push(super::api_admin::monitor_json(state, &base, monitor).await?);
+        let ids = notification_map
+            .get(&monitor.id)
+            .cloned()
+            .unwrap_or_default();
+        monitor_values.push(super::api_admin::monitor_json_with_ids(
+            &base, monitor, &ids,
+        ));
     }
     let bootstrap = json!({
         "user": {"id": session.user_id, "username": session.username},
@@ -541,6 +625,7 @@ async fn build_admin_page(
         "nonce": nonce.0,
         "asset_version": env!("CARGO_PKG_VERSION"),
         "accent": config.accent,
+        "accent_fg": crate::util::contrast_fg(&config.accent),
         "theme_color": "#fafafa",
         "body_class": "admin-app",
         "page_key": "admin",
@@ -572,6 +657,7 @@ pub async fn render_error(
         "nonce": nonce,
         "asset_version": env!("CARGO_PKG_VERSION"),
         "accent": config.accent,
+        "accent_fg": crate::util::contrast_fg(&config.accent),
         "theme_color": "#fafafa",
         "body_class": "public",
         "page_key": "error",
@@ -622,7 +708,7 @@ pub async fn public_base(state: &AppState, headers: &HeaderMap) -> String {
     if !state.config.base_url.is_empty() {
         return state.config.base_url.trim_end_matches('/').to_string();
     }
-    let host = if state.config.trust_proxy {
+    let forwarded_host = if state.config.trust_proxy {
         headers
             .get("x-forwarded-host")
             .and_then(|value| value.to_str().ok())
@@ -631,27 +717,35 @@ pub async fn public_base(state: &AppState, headers: &HeaderMap) -> String {
             .map(str::to_string)
     } else {
         None
-    }
-    .or_else(|| {
+    };
+    let host = forwarded_host
+        .or_else(|| {
+            headers
+                .get(header::HOST)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "localhost".to_string());
+    let scheme = if state.config.trust_proxy {
         headers
-            .get(header::HOST)
+            .get("x-forwarded-proto")
             .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| matches!(*value, "http" | "https"))
             .map(str::to_string)
-    })
-    .unwrap_or_else(|| "localhost".to_string());
-    let scheme = headers
-        .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| matches!(*value, "http" | "https"))
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            if state.config.secure_cookies {
-                "https".to_string()
-            } else {
-                "http".to_string()
-            }
-        });
+            .unwrap_or_else(|| {
+                if state.config.secure_cookies {
+                    "https"
+                } else {
+                    "http"
+                }
+                .to_string()
+            })
+    } else if state.config.secure_cookies {
+        "https".to_string()
+    } else {
+        "http".to_string()
+    };
     format!("{scheme}://{host}")
 }
 
@@ -665,4 +759,17 @@ pub fn escape(value: &str) -> String {
 
 pub fn _unused_now() -> String {
     now_iso()
+}
+
+fn constant_time_eq(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (a, b) in left.iter().zip(right) {
+        difference |= a ^ b;
+    }
+    difference == 0
 }

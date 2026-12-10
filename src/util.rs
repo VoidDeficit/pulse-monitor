@@ -72,6 +72,36 @@ pub fn humanize_ago(value: Option<&str>) -> String {
     format!("{} ago", humanize_duration(Some(diff)))
 }
 
+pub fn contrast_fg(hex: &str) -> &'static str {
+    let value = hex.trim_start_matches('#');
+    if value.len() != 6 {
+        return "#ffffff";
+    }
+    let Ok(r) = u8::from_str_radix(&value[0..2], 16) else {
+        return "#ffffff";
+    };
+    let Ok(g) = u8::from_str_radix(&value[2..4], 16) else {
+        return "#ffffff";
+    };
+    let Ok(b) = u8::from_str_radix(&value[4..6], 16) else {
+        return "#ffffff";
+    };
+    let channel = |value: u8| {
+        let value = value as f64 / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance = 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+    if luminance > 0.179 {
+        "#0a0a0a"
+    } else {
+        "#ffffff"
+    }
+}
+
 pub fn percent(value: Option<f64>, digits: usize) -> String {
     match value {
         Some(value) => format!("{value:.digits$}%"),
@@ -104,6 +134,26 @@ pub fn html_escape(value: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#x27;")
+}
+
+pub fn xml_escape(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| {
+            matches!(
+                *character,
+                '\u{9}' | '\u{A}' | '\u{D}'
+                    | '\u{20}'..='\u{D7FF}'
+                    | '\u{E000}'..='\u{FFFD}'
+                    | '\u{10000}'..='\u{10FFFF}'
+            )
+        })
+        .collect::<String>()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 pub fn text_html(value: Option<&str>) -> String {

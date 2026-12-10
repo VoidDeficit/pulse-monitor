@@ -8,6 +8,10 @@ Pulse watches your HTTP endpoints, TCP ports, DNS records and hosts, turns failu
 
 ![Pulse admin dashboard](docs/admin.png)
 
+Long monitor forms scroll inside the dialog while the action footer stays visible, including on small or zoomed viewports:
+
+![Pulse monitor form on a short viewport](docs/admin-monitor-modal.png)
+
 ## Features
 
 - **Monitor types** — HTTP(S), keyword, TCP port, ICMP ping, DNS, push heartbeats and manual components.
@@ -18,6 +22,7 @@ Pulse watches your HTTP endpoints, TCP ports, DNS records and hosts, turns failu
 - **Status page subscribers** — visitors can subscribe by email; an SMTP integration can deliver incident updates to them.
 - **A status page that looks like a product** — glass header, service groups, 90-day bars, incident timeline, keyboard-friendly drawers, light/dark theme, responsive layout.
 - **Public plumbing** — RSS and JSON feeds, SVG badges, health endpoint, manifest, canonical metadata.
+- **One-click backup** — download a consistent SQLite snapshot of the entire instance.
 - **Secure console** — first-run setup, Argon2id password hashing, server-side sessions, CSRF protection, rate-limited login and security headers.
 - **One binary, one database** — SQLite in WAL mode, embedded templates and assets, no Node.js build step and no external runtime.
 
@@ -31,9 +36,18 @@ cd pulse-monitor
 cargo run
 ```
 
-Open **http://localhost:3001** and follow the one-time setup at `/setup`. The public status page lives at `/`, the console at `/admin`.
+Open **http://localhost:3001** and follow the one-time setup at `/setup`. The setup page asks for a one-time token printed in the server logs on first start:
 
-The database and configuration live in `./data` by default. Back up that directory.
+```bash
+# when running directly
+# look for: "Pulse setup token: ..."
+# when running with Docker
+docker compose logs pulse | grep "setup token"
+```
+
+You can also set a known token with `PULSE_SETUP_TOKEN`. The public status page lives at `/`, the console at `/admin`.
+
+The database and configuration live in `./data` by default. Back up that directory or use **Admin → Settings → Download backup**.
 
 ## Docker
 
@@ -43,7 +57,14 @@ docker compose up -d --build
 
 Then visit `http://localhost:3001/setup`.
 
-The image includes `ping`, `dig`, `curl` and CA certificates. Data is persisted in the named volume `pulse-data`. To use a host directory instead, replace the volume with `./data:/data` and make sure UID `10001` can write to it:
+The image includes `ping`, `dig`, `curl` and CA certificates. Data is persisted in the named volume `pulse-data` (explicitly named in `docker-compose.yml`). Back it up with:
+
+```bash
+docker run --rm -v pulse-data:/data -v "$PWD":/backup debian:bookworm-slim \
+  tar czf /backup/pulse-backup.tgz -C /data .
+```
+
+To use a host directory instead, replace the volume with `./data:/data` and make sure UID `10001` can write to it:
 
 ```bash
 mkdir -p data && sudo chown 10001:10001 data
@@ -62,9 +83,10 @@ mkdir -p data && sudo chown 10001:10001 data
 | `PULSE_TRUST_PROXY` | `false` | Trust `X-Forwarded-*` headers for host, IP and scheme. |
 | `PULSE_WORKERS` | `16` | Maximum concurrent monitor checks. |
 | `PULSE_DISABLE_SCHEDULER` | `false` | Disable background checks (useful for API-only instances). |
+| `PULSE_SETUP_TOKEN` | generated | One-time token required by `/setup`; printed in the logs when generated. |
 | `PULSE_LOG` | `pulse_monitor=info,...` | `tracing` filter, e.g. `pulse_monitor=debug`. |
 
-A reverse proxy should forward `Host`, `X-Forwarded-For` and `X-Forwarded-Proto`. Set `PULSE_SECURE_COOKIES=true`, `PULSE_TRUST_PROXY=true` and `PULSE_BASE_URL` when TLS terminates at the proxy.
+A reverse proxy should forward `Host`, `X-Forwarded-For` and `X-Forwarded-Proto`. Set `PULSE_SECURE_COOKIES=true`, `PULSE_TRUST_PROXY=true` and `PULSE_BASE_URL` when TLS terminates at the proxy. Forwarded headers are ignored unless `PULSE_TRUST_PROXY=true`; make sure your proxy overwrites client-supplied `X-Forwarded-For` values.
 
 ## Monitor types
 

@@ -27,6 +27,11 @@
       {% if setup %}
       <form class="auth-form" method="post" action="/setup">
         <div class="field">
+          <label for="setup_token">Setup token</label>
+          <input class="input secret-input" id="setup_token" name="setup_token" type="text" autocomplete="off" required>
+          <span class="field-hint">Printed in the server logs on first start (Pulse setup token).</span>
+        </div>
+        <div class="field">
           <label for="site_title">Status page name</label>
           <input class="input" id="site_title" name="site_title" type="text" value="{{ site_title }}" placeholder="Acme Status" required maxlength="60">
         </div>
