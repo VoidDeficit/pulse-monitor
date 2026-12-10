@@ -1,0 +1,217 @@
+use std::path::PathBuf;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use pulse_monitor::config::Config;
+use pulse_monitor::models::{MonitorPayload, StatusPagePayload};
+use pulse_monitor::notifications::Notifier;
+use pulse_monitor::store::Store;
+use pulse_monitor::web::{AppState, router};
+use tower::ServiceExt;
+
+fn config(data_dir: PathBuf) -> Config {
+    Config {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        data_dir: data_dir.clone(),
+        database_url: format!("sqlite://{}?mode=rwc", data_dir.join("pulse.db").display()),
+        secure_cookies: false,
+        trust_proxy: false,
+        scheduler_enabled: false,
+        workers: 2,
+        log_filter: "warn".to_string(),
+        base_url: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn public_and_admin_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path().to_path_buf());
+    let pool = pulse_monitor::db::connect(&config).await.unwrap();
+    let store = Store::new(pool);
+    store.ensure_default_group().await.unwrap();
+
+    let notifier = Notifier::start(store.clone(), config.base_url.clone());
+    let state = AppState::new(store.clone(), notifier, None, config);
+    let app = router(state);
+
+    let response = app
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(html.contains("Pulse"));
+    assert!(html.contains("No monitors yet"));
+
+    let form = "site_title=Test+Status&username=admin&password=correct-horse-battery&password_confirm=correct-horse-battery";
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/setup")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(form))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let cookie = response
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/admin")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(html.contains("pulse-admin-data"));
+    let csrf = html
+        .split("name=\"csrf-token\" content=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let payload = serde_json::to_string(&MonitorPayload {
+        name: Some("Test monitor".to_string()),
+        description: Some("Integration test".to_string()),
+        monitor_type: Some("manual".to_string()),
+        group_id: Some(1),
+        url: None,
+        hostname: None,
+        port: None,
+        method: None,
+        accepted_status_codes: None,
+        keyword: None,
+        keyword_type: None,
+        keyword_case_sensitive: None,
+        dns_record_type: None,
+        dns_resolver: None,
+        headers_json: None,
+        body: None,
+        ignore_tls: None,
+        follow_redirects: None,
+        interval_seconds: Some(60),
+        timeout_seconds: None,
+        retries: None,
+        retry_interval_seconds: None,
+        slow_threshold_ms: None,
+        ssl_warning_days: None,
+        active: Some(true),
+        sort_order: None,
+        push_grace_seconds: None,
+        manual_status: Some("up".to_string()),
+        notification_ids: None,
+    })
+    .unwrap();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/admin/monitors")
+                .header(header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let snapshot: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(snapshot["overall"], "operational");
+    assert_eq!(snapshot["groups"][0]["monitors"][0]["name"], "Test monitor");
+
+    let page = store.status_page().await.unwrap();
+    assert_eq!(page.title, "Test Status");
+    let updated = store
+        .update_status_page(StatusPagePayload {
+            title: Some("Updated status".to_string()),
+            description: None,
+            logo_url: None,
+            accent: Some("#22c55e".to_string()),
+            theme: None,
+            show_hero: None,
+            show_uptime_bars: None,
+            show_response_time: None,
+            show_history: None,
+            show_subscribe: None,
+            show_powered_by: None,
+            footer_text: None,
+            footer_links: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(updated.title, "Updated status");
+    assert_eq!(updated.accent, "#22c55e");
+
+    let (subscriber, existed) = store.add_subscriber("person@example.com").await.unwrap();
+    assert!(!existed);
+    assert!(subscriber.active);
+    let (_, existed) = store.add_subscriber("person@example.com").await.unwrap();
+    assert!(existed);
+    assert!(store.unsubscribe(&subscriber.token).await.unwrap());
+    assert_eq!(store.active_subscriber_emails().await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn rejects_invalid_csrf() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path().to_path_buf());
+    let pool = pulse_monitor::db::connect(&config).await.unwrap();
+    let store = Store::new(pool);
+    let notifier = Notifier::start(store.clone(), String::new());
+    let state = AppState::new(store, notifier, None, config);
+    let app = router(state);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/admin/monitors")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}

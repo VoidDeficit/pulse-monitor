@@ -1,0 +1,811 @@
+use axum::Json;
+use axum::extract::{Extension, Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use chrono::Utc;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::models::*;
+use crate::notifications::NotificationEvent;
+use crate::security::{SESSION_COOKIE, hash_password, password_policy, verify_password};
+use crate::util::now_iso;
+
+use super::auth::{clear_cookie, cookie_value, validate_username};
+use super::pages::public_base;
+use super::{ApiError, AppState};
+
+#[derive(Debug, Deserialize)]
+pub struct IncidentQuery {
+    pub status: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AccountPayload {
+    pub username: Option<String>,
+    pub current_password: Option<String>,
+    pub new_password: Option<String>,
+    pub new_password_confirm: Option<String>,
+}
+
+pub async fn overview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let base = public_base(&state, &headers).await;
+    let stats = state.store.dashboard_stats().await?;
+    let monitors = state.store.list_monitors(true).await?;
+    let mut monitor_values = Vec::new();
+    for monitor in &monitors {
+        monitor_values.push(monitor_json(&state, &base, monitor).await?);
+    }
+    let groups = state.store.list_groups().await?;
+    let active_incidents = state.store.active_incidents().await?;
+    let active_maintenance = state.store.active_maintenance().await?;
+    let recent = state.store.latest_checks(12).await?;
+    let recent_checks: Vec<Value> = recent
+        .iter()
+        .map(|(check, name)| check_json(check, name))
+        .collect();
+    Ok(Json(json!({
+        "stats": stats,
+        "monitors": monitor_values,
+        "groups": groups,
+        "active_incidents": active_incidents,
+        "active_maintenance": active_maintenance,
+        "recent_checks": recent_checks,
+    })))
+}
+
+pub async fn me(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionInfo>,
+) -> Result<Json<Value>, ApiError> {
+    let user = state
+        .store
+        .get_user(session.user_id)
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("User no longer exists."))?;
+    Ok(Json(json!({
+        "user": {"id": user.id, "username": user.username},
+        "csrf": session.csrf_token,
+    })))
+}
+
+pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(raw) = cookie_value(&headers, SESSION_COOKIE) {
+        let _ = state.store.delete_session(&raw).await;
+    }
+    let mut response = Json(json!({"ok": true})).into_response();
+    if let Ok(value) = HeaderValue::from_str(&clear_cookie(&state, &headers)) {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+    response
+}
+
+pub async fn list_monitors(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let base = public_base(&state, &headers).await;
+    let monitors = state.store.list_monitors(true).await?;
+    let mut values = Vec::new();
+    for monitor in &monitors {
+        values.push(monitor_json(&state, &base, monitor).await?);
+    }
+    Ok(Json(json!({
+        "monitors": values,
+        "groups": state.store.list_groups().await?,
+        "notifications": state.store.list_notifications(false).await?,
+    })))
+}
+
+pub async fn get_monitor(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let monitor = state
+        .store
+        .monitor(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Monitor not found."))?;
+    let base = public_base(&state, &headers).await;
+    Ok(Json(monitor_json(&state, &base, &monitor).await?))
+}
+
+pub async fn create_monitor(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<MonitorPayload>,
+) -> Result<Json<Value>, ApiError> {
+    let monitor = state.store.create_monitor(payload).await?;
+    let base = public_base(&state, &headers).await;
+    Ok(Json(monitor_json(&state, &base, &monitor).await?))
+}
+
+pub async fn update_monitor(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(payload): Json<MonitorPayload>,
+) -> Result<Json<Value>, ApiError> {
+    let monitor = state
+        .store
+        .update_monitor(id, payload)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Monitor not found."))?;
+    let base = public_base(&state, &headers).await;
+    Ok(Json(monitor_json(&state, &base, &monitor).await?))
+}
+
+pub async fn delete_monitor(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    state.store.delete_monitor(id).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn check_monitor(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let monitor = state
+        .store
+        .monitor(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Monitor not found."))?;
+    if !monitor.active {
+        return Err(ApiError::conflict("Resume the monitor before checking it."));
+    }
+    let scheduler = state
+        .scheduler
+        .as_ref()
+        .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Scheduler is disabled."))?;
+    if scheduler.run_now(id).await? {
+        Ok(Json(json!({"queued": true})))
+    } else {
+        Err(ApiError::conflict(
+            "A check is already running, or this monitor is passive.",
+        ))
+    }
+}
+
+pub async fn pause_monitor(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    state.store.set_monitor_active(id, false).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn resume_monitor(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    state.store.set_monitor_active(id, true).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn create_group(
+    State(state): State<AppState>,
+    Json(payload): Json<GroupPayload>,
+) -> Result<Json<Value>, ApiError> {
+    let name = payload
+        .name
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request("Group name is required."))?;
+    let group = state
+        .store
+        .create_group(
+            name,
+            payload.description.as_deref().unwrap_or(""),
+            payload.sort_order,
+        )
+        .await?;
+    Ok(Json(json!(group)))
+}
+
+pub async fn update_group(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(payload): Json<GroupPayload>,
+) -> Result<Json<Value>, ApiError> {
+    let group = state
+        .store
+        .update_group(id, payload)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Group not found."))?;
+    Ok(Json(json!(group)))
+}
+
+pub async fn delete_group(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    state.store.delete_group(id).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn list_incidents(
+    State(state): State<AppState>,
+    Query(query): Query<IncidentQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let status = query.status.as_deref().filter(|value| !value.is_empty());
+    let incidents = state
+        .store
+        .list_incidents(
+            status,
+            query.limit.unwrap_or(100).clamp(1, 500),
+            query.offset.unwrap_or(0).max(0),
+            query.q.as_deref().unwrap_or(""),
+            true,
+        )
+        .await?;
+    Ok(Json(json!({
+        "incidents": incidents,
+        "active_count": state.store.count_incidents(Some("active")).await?,
+    })))
+}
+
+pub async fn get_incident(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<IncidentView>, ApiError> {
+    let incident = state
+        .store
+        .incident(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Incident not found."))?;
+    Ok(Json(incident))
+}
+
+pub async fn create_incident(
+    State(state): State<AppState>,
+    Json(payload): Json<IncidentPayload>,
+) -> Result<Json<Value>, ApiError> {
+    let title = payload
+        .title
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request("Incident title is required."))?;
+    let incident = state
+        .store
+        .create_incident(
+            title,
+            payload.summary.as_deref().unwrap_or(""),
+            payload.severity.as_deref().unwrap_or("minor"),
+            payload.status.as_deref().unwrap_or("investigating"),
+            &payload.monitor_ids.unwrap_or_default(),
+            false,
+            payload.message.as_deref(),
+        )
+        .await?;
+    state
+        .notifier
+        .dispatch(NotificationEvent::global(
+            "incident_opened",
+            format!("Incident opened: {title}"),
+            payload
+                .summary
+                .clone()
+                .filter(|summary| !summary.trim().is_empty())
+                .or(payload.message.clone())
+                .unwrap_or_else(|| "A new incident has been opened.".to_string()),
+        ))
+        .await;
+    Ok(Json(json!(incident)))
+}
+
+pub async fn add_incident_update(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(payload): Json<IncidentUpdatePayload>,
+) -> Result<Json<IncidentView>, ApiError> {
+    let message = payload
+        .message
+        .as_deref()
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .ok_or_else(|| ApiError::bad_request("An update message is required."))?;
+    let status = payload.status.as_deref().unwrap_or("investigating");
+    let incident = state
+        .store
+        .add_incident_update(id, status, message)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Incident not found."))?;
+    let kind = if incident.status == "resolved" {
+        "incident_resolved"
+    } else {
+        "incident_update"
+    };
+    state
+        .notifier
+        .dispatch(NotificationEvent::global(
+            kind,
+            format!("Incident update: {}", incident.title),
+            format!("{}\n\n{}", status, message),
+        ))
+        .await;
+    Ok(Json(incident))
+}
+
+pub async fn delete_incident(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    state.store.delete_incident(id).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn list_maintenance(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({
+        "maintenance": state.store.list_maintenance(None, 200, 0, "").await?,
+        "monitors": state.store.list_monitors(true).await?,
+    })))
+}
+
+pub async fn get_maintenance(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<MaintenanceView>, ApiError> {
+    let item = state
+        .store
+        .maintenance(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Maintenance window not found."))?;
+    Ok(Json(item))
+}
+
+pub async fn create_maintenance(
+    State(state): State<AppState>,
+    Json(payload): Json<MaintenancePayload>,
+) -> Result<Json<Value>, ApiError> {
+    let title = payload
+        .title
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request("Maintenance title is required."))?;
+    let start = payload
+        .start_at
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request("Start time is required."))?;
+    let end = payload
+        .end_at
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request("End time is required."))?;
+    let item = state
+        .store
+        .create_maintenance(
+            title,
+            payload.summary.as_deref().unwrap_or(""),
+            start,
+            end,
+            &payload.monitor_ids.unwrap_or_default(),
+            payload.affects_all.unwrap_or(false),
+        )
+        .await?;
+    Ok(Json(json!(item)))
+}
+
+pub async fn update_maintenance(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(payload): Json<MaintenancePayload>,
+) -> Result<Json<Value>, ApiError> {
+    let item = state
+        .store
+        .update_maintenance(id, payload)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Maintenance window not found."))?;
+    Ok(Json(json!(item)))
+}
+
+pub async fn add_maintenance_update(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(payload): Json<IncidentUpdatePayload>,
+) -> Result<Json<MaintenanceView>, ApiError> {
+    let message = payload
+        .message
+        .as_deref()
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .ok_or_else(|| ApiError::bad_request("An update message is required."))?;
+    let status = payload.status.as_deref().unwrap_or("in_progress");
+    let item = state
+        .store
+        .add_maintenance_update(id, status, message)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Maintenance window not found."))?;
+    state
+        .notifier
+        .dispatch(NotificationEvent::global(
+            "maintenance_update",
+            format!("Maintenance update: {}", item.title),
+            message.to_string(),
+        ))
+        .await;
+    Ok(Json(item))
+}
+
+pub async fn delete_maintenance(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    state.store.delete_maintenance(id).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn list_notifications(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({
+        "notifications": state.store.list_notifications(false).await?,
+        "monitors": state.store.list_monitors(true).await?,
+    })))
+}
+
+pub async fn create_notification(
+    State(state): State<AppState>,
+    Json(payload): Json<NotificationPayload>,
+) -> Result<Json<Value>, ApiError> {
+    let name = payload
+        .name
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request("Notification name is required."))?;
+    let notification_type = payload
+        .notification_type
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request("Notification type is required."))?;
+    let config = payload.config.unwrap_or_else(|| json!({}));
+    let events = payload.events.unwrap_or_default();
+    let include_subscribers = payload.include_subscribers.unwrap_or(false);
+    validate_notification(notification_type, &config, &events, include_subscribers)?;
+    let item = state
+        .store
+        .create_notification(
+            name,
+            notification_type,
+            config,
+            &events,
+            payload.active.unwrap_or(true),
+            include_subscribers,
+            &payload.monitor_ids.unwrap_or_default(),
+        )
+        .await?;
+    Ok(Json(json!(item)))
+}
+
+pub async fn update_notification(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(payload): Json<NotificationPayload>,
+) -> Result<Json<Value>, ApiError> {
+    if payload.notification_type.is_some()
+        || payload.config.is_some()
+        || payload.events.is_some()
+        || payload.include_subscribers.is_some()
+    {
+        let existing = state
+            .store
+            .notification(id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("Notification not found."))?;
+        let notification_type = payload
+            .notification_type
+            .clone()
+            .unwrap_or(existing.notification_type);
+        let config = payload.config.clone().unwrap_or(existing.config);
+        let events = payload.events.clone().unwrap_or(existing.events);
+        let include_subscribers = payload
+            .include_subscribers
+            .unwrap_or(existing.include_subscribers);
+        validate_notification(&notification_type, &config, &events, include_subscribers)?;
+    }
+    let item = state
+        .store
+        .update_notification(id, payload)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Notification not found."))?;
+    Ok(Json(json!(item)))
+}
+
+pub async fn delete_notification(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    state.store.delete_notification(id).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn test_notification(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let notification = state
+        .store
+        .notification(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Notification not found."))?;
+    match state.notifier.send_test(&notification).await {
+        Ok(message) => {
+            state
+                .store
+                .log_notification(Some(id), "test", true, &message)
+                .await;
+            Ok(Json(json!({"ok": true, "message": message})))
+        }
+        Err(error) => {
+            let message = format!("{error:#}");
+            state
+                .store
+                .log_notification(Some(id), "test", false, &message)
+                .await;
+            Err(ApiError::bad_request(message))
+        }
+    }
+}
+
+pub async fn get_status_page(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({
+        "status_page": state.store.status_page().await?,
+        "groups": state.store.list_groups().await?,
+    })))
+}
+
+pub async fn update_status_page(
+    State(state): State<AppState>,
+    Json(payload): Json<StatusPagePayload>,
+) -> Result<Json<Value>, ApiError> {
+    let page = state.store.update_status_page(payload).await?;
+    Ok(Json(json!({"status_page": page})))
+}
+
+pub async fn get_settings(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionInfo>,
+) -> Result<Json<Value>, ApiError> {
+    let user = state
+        .store
+        .get_user(session.user_id)
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("User no longer exists."))?;
+    Ok(Json(json!({
+        "app_settings": state.store.app_settings().await?,
+        "user": {"id": user.id, "username": user.username},
+        "subscribers": state.store.list_subscribers().await?,
+        "stats": state.store.dashboard_stats().await?,
+    })))
+}
+
+pub async fn update_settings(
+    State(state): State<AppState>,
+    Json(payload): Json<AppSettingsPayload>,
+) -> Result<Json<Value>, ApiError> {
+    let settings = state.store.update_app_settings(payload).await?;
+    Ok(Json(json!({"app_settings": settings})))
+}
+
+pub async fn update_account(
+    State(state): State<AppState>,
+    Extension(session): Extension<SessionInfo>,
+    headers: HeaderMap,
+    Json(payload): Json<AccountPayload>,
+) -> Result<Json<Value>, ApiError> {
+    let user = state
+        .store
+        .get_user(session.user_id)
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("User no longer exists."))?;
+    if let Some(username) = payload.username.as_deref() {
+        if username.trim() != user.username {
+            validate_username(username).map_err(ApiError::bad_request)?;
+            if state
+                .store
+                .get_user_by_username(username)
+                .await?
+                .is_some_and(|existing| existing.id != user.id)
+            {
+                return Err(ApiError::bad_request("That username is already taken."));
+            }
+            state
+                .store
+                .update_user(user.id, Some(username), None)
+                .await?;
+        }
+    }
+    if let Some(new_password) = payload.new_password.as_deref() {
+        if !new_password.is_empty() {
+            let current = payload.current_password.as_deref().unwrap_or("");
+            let hash = user.password_hash.clone();
+            let current = current.to_string();
+            let valid = tokio::task::spawn_blocking(move || verify_password(&current, &hash))
+                .await
+                .unwrap_or(false);
+            if !valid {
+                return Err(ApiError::bad_request("Current password is incorrect."));
+            }
+            if payload.new_password_confirm.as_deref() != Some(new_password) {
+                return Err(ApiError::bad_request("New passwords do not match."));
+            }
+            password_policy(new_password).map_err(ApiError::bad_request)?;
+            let new_password = new_password.to_string();
+            let hash = tokio::task::spawn_blocking(move || hash_password(&new_password))
+                .await
+                .map_err(|error| {
+                    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+                })?
+                .map_err(ApiError::bad_request)?;
+            state.store.update_user(user.id, None, Some(&hash)).await?;
+            if let Some(raw) = cookie_value(&headers, SESSION_COOKIE) {
+                state
+                    .store
+                    .delete_user_sessions_except(user.id, &raw)
+                    .await?;
+            }
+        }
+    }
+    let user = state
+        .store
+        .get_user(session.user_id)
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("User no longer exists."))?;
+    Ok(Json(json!({
+        "user": {"id": user.id, "username": user.username}
+    })))
+}
+
+pub async fn list_subscribers(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({
+        "subscribers": state.store.list_subscribers().await?,
+    })))
+}
+
+pub async fn delete_subscriber(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    state.store.delete_subscriber(id).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn export_data(State(state): State<AppState>) -> Result<Response, ApiError> {
+    let monitors = state.store.list_monitors(true).await?;
+    let incidents = state.store.list_incidents(None, 500, 0, "", false).await?;
+    let maintenance = state.store.list_maintenance(None, 500, 0, "").await?;
+    let notifications = state.store.list_notifications(false).await?;
+    let groups = state.store.list_groups().await?;
+    let subscribers = state.store.list_subscribers().await?;
+    let payload = json!({
+        "exported_at": now_iso(),
+        "version": 1,
+        "status_page": state.store.status_page().await?,
+        "app_settings": state.store.app_settings().await?,
+        "groups": groups,
+        "monitors": monitors,
+        "incidents": incidents,
+        "maintenance": maintenance,
+        "notifications": notifications,
+        "subscribers": subscribers,
+    });
+    let body = serde_json::to_vec_pretty(&payload).map_err(ApiError::from)?;
+    let filename = format!("pulse-backup-{}.json", Utc::now().format("%Y%m%d"));
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{filename}\""),
+        )
+        .body(axum::body::Body::from(body))
+        .map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+}
+
+pub async fn monitor_json(
+    state: &AppState,
+    base_url: &str,
+    monitor: &Monitor,
+) -> anyhow::Result<Value> {
+    let mut value = serde_json::to_value(monitor)?;
+    let notification_ids = state.store.monitor_notification_ids(monitor.id).await?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("notification_ids".to_string(), json!(notification_ids));
+        if monitor.monitor_type == "push" {
+            if let Some(token) = &monitor.push_token {
+                object.insert(
+                    "push_url".to_string(),
+                    json!(format!(
+                        "{}/api/push/{}",
+                        base_url.trim_end_matches('/'),
+                        token
+                    )),
+                );
+            }
+        }
+    }
+    Ok(value)
+}
+
+fn check_json(check: &Check, monitor_name: &str) -> Value {
+    json!({
+        "id": check.id,
+        "monitor_id": check.monitor_id,
+        "monitor_name": monitor_name,
+        "status": check.status,
+        "response_ms": check.response_ms,
+        "status_code": check.status_code,
+        "message": check.message,
+        "checked_at": check.checked_at,
+        "in_maintenance": check.in_maintenance,
+    })
+}
+
+fn validate_notification(
+    notification_type: &str,
+    config: &Value,
+    events: &[String],
+    include_subscribers: bool,
+) -> Result<(), ApiError> {
+    if !NOTIFICATION_TYPES.contains(&notification_type) {
+        return Err(ApiError::bad_request("Unknown notification type."));
+    }
+    let string = |key: &str| {
+        config
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let need = |key: &str| {
+        string(key)
+            .map(|_| ())
+            .ok_or_else(|| ApiError::bad_request(format!("Missing '{key}'.")))
+    };
+    match notification_type {
+        "webhook" | "discord" | "slack" => {
+            let url =
+                string("url").ok_or_else(|| ApiError::bad_request("A webhook URL is required."))?;
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                return Err(ApiError::bad_request(
+                    "Webhook URL must start with http:// or https://.",
+                ));
+            }
+        }
+        "telegram" => {
+            need("bot_token")?;
+            need("chat_id")?;
+        }
+        "ntfy" => {
+            need("topic")?;
+            if let Some(url) = string("url") {
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    return Err(ApiError::bad_request(
+                        "ntfy server must start with http:// or https://.",
+                    ));
+                }
+            }
+        }
+        "smtp" => {
+            need("host")?;
+            need("from")?;
+            if !include_subscribers {
+                need("to")?;
+            }
+            if let Some(port) = config.get("port").and_then(Value::as_i64) {
+                if !(1..=65535).contains(&port) {
+                    return Err(ApiError::bad_request("SMTP port is invalid."));
+                }
+            }
+        }
+        _ => {}
+    }
+    let valid_events = events
+        .iter()
+        .filter(|event| NOTIFICATION_EVENTS.contains(&event.as_str()))
+        .count();
+    if valid_events == 0 && !include_subscribers {
+        return Err(ApiError::bad_request("Select at least one event to send."));
+    }
+    Ok(())
+}

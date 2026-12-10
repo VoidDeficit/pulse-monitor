@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block head %}
+  <link rel="stylesheet" href="/static/public.css?v={{ asset_version }}">
+{% endblock %}
+
+{% block content %}
+  {% include "partials/public_header.html" %}
+
+  <main class="public-main" id="main">
+    <div class="wrap">
+      <section class="history-hero">
+        <span class="eyebrow">Transparency log</span>
+        <h1>{% if kind == 'maintenance' %}Maintenance history{% else %}Incident history{% endif %}</h1>
+        <p>Every outage, incident update and scheduled maintenance window in one place. Times are shown in UTC.</p>
+      </section>
+
+      <div class="history-controls" data-history-controls>
+        <div class="filter-tabs" role="tablist" aria-label="Filter history">
+          <button class="filter-tab {% if kind == 'all' %}active{% endif %}" type="button" data-kind-filter="all">All <span class="filter-count">{{ history_counts.all }}</span></button>
+          <button class="filter-tab {% if kind == 'incident' %}active{% endif %}" type="button" data-kind-filter="incident">Incidents <span class="filter-count">{{ history_counts.incident }}</span></button>
+          <button class="filter-tab {% if kind == 'maintenance' %}active{% endif %}" type="button" data-kind-filter="maintenance">Maintenance <span class="filter-count">{{ history_counts.maintenance }}</span></button>
+        </div>
+        <label class="search-wrap">
+          <span class="sr-only">Search history</span>
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+          <input class="input js-history-search" type="search" placeholder="Search incidents and maintenance…" value="{{ search }}">
+        </label>
+        <a class="btn btn-ghost btn-sm" href="/feed.xml" title="RSS feed">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M5 5a14 14 0 0 1 14 14M5 11a8 8 0 0 1 8 8M5 17h.01"/></svg>
+          Feed
+        </a>
+      </div>
+
+      <div id="history-results">
+        {% if history_groups %}
+          {% for month, items in history_groups %}
+          <section class="month-group" data-month-group>
+            <h2 class="month-label">{{ month|month_label }}</h2>
+            <div class="history-list">
+              {% set history_items = items %}
+              {% include "partials/history_list.html" %}
+            </div>
+          </section>
+          {% endfor %}
+          <div class="history-empty" id="history-empty" hidden>No matching history entries.</div>
+        {% else %}
+          <div class="history-empty">No history entries yet. Incidents and maintenance windows will appear here.</div>
+        {% endif %}
+      </div>
+    </div>
+  </main>
+
+  {% include "partials/public_footer.html" %}
+  {% include "partials/public_dialogs.html" %}
+{% endblock %}
+
+{% block scripts %}
+  <script type="module" src="/static/public.js?v={{ asset_version }}"></script>
+{% endblock %}

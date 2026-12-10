@@ -1,0 +1,177 @@
+{% extends "base.html" %}
+
+{% block head %}
+  <link rel="stylesheet" href="/static/public.css?v={{ asset_version }}">
+{% endblock %}
+
+{% block content %}
+  {% include "partials/public_header.html" %}
+
+  <main class="public-main" id="main">
+    <div class="wrap">
+      {% if status_page.show_hero %}
+      <section class="hero state-{{ snapshot.overall }}">
+        <div class="hero-copy">
+          <span class="eyebrow">{{ snapshot.counts.total }} monitor{% if snapshot.counts.total != 1 %}s{% endif %}</span>
+          <h1 class="hero-title" id="overall-headline">{{ snapshot.headline }}</h1>
+          <p class="hero-description" id="overall-description">{{ snapshot.description }}</p>
+          <div class="hero-actions">
+            {% if status_page.show_subscribe %}
+              <button class="btn btn-primary js-subscribe-open" type="button">
+                <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg>
+                Subscribe to updates
+              </button>
+            {% endif %}
+            <a class="btn btn-ghost" href="/history">View incidents
+              <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            </a>
+          </div>
+          <div class="hero-meta">
+            <span class="live-pill"><span class="status-dot status-{{ snapshot.overall }}" id="live-dot"></span><span id="live-label">Live</span></span>
+            <span>Last updated <span id="last-updated">{{ snapshot.updated_at|dt }}</span></span>
+            <span>Times in UTC</span>
+          </div>
+        </div>
+        <div class="hero-orbit state-{{ snapshot.overall }}" aria-hidden="true">
+          <div class="orbit-visual">
+            <span class="orbit-ring"></span>
+            <span class="orbit-ring ring-2"></span>
+            <span class="orbit-ring ring-3"></span>
+            <span class="orbit-core">
+              <svg viewBox="0 0 48 48" fill="none">
+                <circle cx="24" cy="24" r="16" stroke="currentColor" stroke-width="1.6" opacity=".25"/>
+                <circle cx="24" cy="24" r="9" stroke="currentColor" stroke-width="1.6" opacity=".45"/>
+                <path d="M6 25h8l4-11 7 24 6-16 4 8h7" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+          </div>
+          <div class="orbit-status">
+            <strong class="state-text">{{ snapshot.overall|overall_short }}</strong>
+            <span>Real-time monitoring</span>
+          </div>
+        </div>
+      </section>
+      {% endif %}
+
+      {% if snapshot.incidents or snapshot.maintenances %}
+      <div class="alert-stack">
+        {% for incident in snapshot.incidents %}
+        <div class="alert-banner">
+          <div class="alert-icon">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5M12 17h.01"/></svg>
+          </div>
+          <div class="alert-copy">
+            <strong>{{ incident.title }}</strong>
+            <p>{{ incident.summary|default('An incident is currently being investigated.')|truncate(190) }}</p>
+          </div>
+          <button class="btn btn-ghost btn-sm alert-action js-incident" data-incident-id="{{ incident.id }}" type="button">Details</button>
+        </div>
+        {% endfor %}
+        {% for maintenance in snapshot.maintenances %}
+        <div class="alert-banner maintenance">
+          <div class="alert-icon">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.7-2.7 2.3-2.9Z"/></svg>
+          </div>
+          <div class="alert-copy">
+            <strong>{{ maintenance.title }}</strong>
+            <p>Scheduled maintenance in progress until {{ maintenance.end_at|dt }}.</p>
+          </div>
+          <button class="btn btn-ghost btn-sm alert-action js-maintenance" data-maintenance-id="{{ maintenance.id }}" type="button">Details</button>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      <section class="groups-section" aria-label="Service groups">
+        {% if snapshot.groups %}
+          <div class="groups" id="groups">
+            {% for group in snapshot.groups %}
+            <article class="group-card" data-group-id="{{ group.id|default('other') }}">
+              <button class="group-head js-group-toggle" type="button" aria-expanded="true">
+                <span class="group-title">
+                  <h3>{{ group.name }}</h3>
+                  {% if group.description %}<span class="group-description">{{ group.description }}</span>{% endif %}
+                </span>
+                <span class="group-side">
+                  <span class="group-status status-{{ group.status }}"><span id="group-status-{{ group.id|default('other') }}">{{ group.status|group_label }}</span><span class="status-dot status-{{ group.status }}"></span></span>
+                  <span class="group-chevron">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+                  </span>
+                </span>
+              </button>
+              <div class="group-body">
+                {% for monitor in group.monitors %}
+                <button class="monitor-row js-monitor" type="button" data-monitor-id="{{ monitor.id }}" aria-label="View details for {{ monitor.name }}">
+                  <span class="monitor-main">
+                    <span class="monitor-name-line">
+                      <span class="status-dot status-{{ monitor.status }}" data-status-dot></span>
+                      <span class="monitor-name">{{ monitor.name }}</span>
+                      <span class="monitor-state" data-status-label>{{ monitor.status|status_label }}</span>
+                    </span>
+                    {% if monitor.description %}<span class="monitor-description">{{ monitor.description }}</span>{% endif %}
+                  </span>
+                  <span class="monitor-bars-wrap">
+                    {% if status_page.show_uptime_bars %}
+                    <span class="bars" aria-hidden="true">
+                      {% for bar in monitor.history %}
+                      <span class="bar {% if bar.percentage is none %}bar-empty{% elif bar.percentage >= 99.9 %}bar-ok{% elif bar.percentage >= 99 %}bar-good{% elif bar.percentage >= 95 %}bar-degraded{% elif bar.percentage >= 90 %}bar-partial{% else %}bar-down{% endif %}" title="{{ bar.date }}{% if bar.percentage is not none %} — {{ bar.percentage|percent }} uptime{% else %} — no data{% endif %}"></span>
+                      {% endfor %}
+                    </span>
+                    <span class="bars-scale"><span>90 days ago</span><span>Today</span></span>
+                    {% endif %}
+                  </span>
+                  <span class="monitor-meta">
+                    <span class="uptime-value" data-uptime>{{ monitor.uptime_90d|uptime }}</span>
+                    {% if status_page.show_response_time %}
+                    <span class="response-value" data-response>{{ monitor.response_ms|response }}</span>
+                    {% endif %}
+                  </span>
+                </button>
+                {% endfor %}
+              </div>
+            </article>
+            {% endfor %}
+          </div>
+        {% else %}
+          <div class="empty-state">
+            <div class="empty-icon">
+              <svg class="icon" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+            </div>
+            <h3>No monitors yet</h3>
+            <p>This status page is ready. Add your first HTTP, TCP, ping, DNS or push monitor from the admin dashboard.</p>
+            <a class="btn btn-primary" href="/admin" style="margin-top:16px">Open dashboard</a>
+          </div>
+        {% endif %}
+      </section>
+
+      {% if status_page.show_history %}
+      <section class="history-section" id="history">
+        <div class="section-head">
+          <div>
+            <h2>Recent history</h2>
+            <p>Incidents and scheduled maintenance.</p>
+          </div>
+          <a class="section-link" href="/history">View full history
+            <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+          </a>
+        </div>
+        {% if recent_history %}
+        <div class="history-list">
+          {% set history_items = recent_history %}
+          {% include "partials/history_list.html" %}
+        </div>
+        {% else %}
+        <div class="history-empty">No incidents or maintenance windows recorded yet.</div>
+        {% endif %}
+      </section>
+      {% endif %}
+    </div>
+  </main>
+
+  {% include "partials/public_footer.html" %}
+  {% include "partials/public_dialogs.html" %}
+{% endblock %}
+
+{% block scripts %}
+  <script type="module" src="/static/public.js?v={{ asset_version }}"></script>
+{% endblock %}

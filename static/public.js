@@ -1,0 +1,578 @@
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+const STATUS_LABELS = {
+  up: "Operational",
+  down: "Down",
+  degraded: "Degraded",
+  maintenance: "Under maintenance",
+  paused: "Paused",
+  pending: "Pending",
+  operational: "Operational",
+};
+
+const GROUP_LABELS = {
+  up: "Operational",
+  operational: "Operational",
+  down: "Outage",
+  degraded: "Degraded",
+  maintenance: "Maintenance",
+  pending: "Pending",
+  paused: "Paused",
+};
+
+const INCIDENT_LABELS = {
+  investigating: "Investigating",
+  identified: "Identified",
+  monitoring: "Monitoring",
+  resolved: "Resolved",
+};
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  }[character]));
+}
+
+function fmtPct(value) {
+  return typeof value === "number" && Number.isFinite(value) ? `${value.toFixed(2)}%` : "—";
+}
+
+function fmtMs(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  return value < 1000 ? `${value.toFixed(0)} ms` : `${(value / 1000).toFixed(2)} s`;
+}
+
+function fmtDuration(seconds) {
+  const value = Math.max(0, Number(seconds) || 0);
+  if (value < 60) return `${Math.round(value)}s`;
+  const minutes = Math.floor(value / 60);
+  if (minutes < 60) return `${minutes}m ${Math.round(value % 60)}s`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ${minutes % 60}m`;
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
+function fmtUtc(value, withTime = true) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "UTC",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    ...(withTime ? { hour: "2-digit", minute: "2-digit", hour12: false } : {}),
+  }).format(date) + (withTime ? " UTC" : "");
+}
+
+function toast(message, type = "ok") {
+  const stack = $("#toast-stack");
+  if (!stack) return;
+  const node = document.createElement("div");
+  node.className = `toast ${type === "error" ? "error" : "ok"}`;
+  node.innerHTML = `<span class="status-dot ${type === "error" ? "status-down" : "status-up"}"></span><span>${esc(message)}</span>`;
+  stack.appendChild(node);
+  setTimeout(() => node.remove(), 4500);
+}
+
+function barClass(percentage) {
+  if (percentage === null || percentage === undefined) return "bar-empty";
+  if (percentage >= 99.9) return "bar-ok";
+  if (percentage >= 99) return "bar-good";
+  if (percentage >= 95) return "bar-degraded";
+  if (percentage >= 90) return "bar-partial";
+  return "bar-down";
+}
+
+function openDialog(dialog) {
+  if (!dialog) return;
+  $$("dialog[open]").forEach((item) => {
+    if (item !== dialog) item.close();
+  });
+  if (typeof dialog.showModal === "function") dialog.showModal();
+  else dialog.setAttribute("open", "");
+  document.body.classList.add("no-scroll");
+}
+
+function closeDialog(dialog) {
+  if (!dialog) return;
+  if (typeof dialog.close === "function") dialog.close();
+  else dialog.removeAttribute("open");
+  if (!$$("dialog[open]").length) document.body.classList.remove("no-scroll");
+}
+
+function setupDialogs() {
+  $$("dialog").forEach((dialog) => {
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) closeDialog(dialog);
+    });
+    dialog.addEventListener("close", () => {
+      if (!$$("dialog[open]").length) document.body.classList.remove("no-scroll");
+    });
+  });
+  $$("[data-close-dialog]").forEach((button) => {
+    button.addEventListener("click", () => closeDialog(button.closest("dialog")));
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      const open = $("dialog[open]");
+      if (open) closeDialog(open);
+    }
+  });
+}
+
+function setupTheme() {
+  $$(".js-theme-toggle").forEach((button) => {
+    button.addEventListener("click", () => {
+      const dark = document.documentElement.classList.toggle("dark");
+      try {
+        localStorage.setItem("pulse-theme", dark ? "dark" : "light");
+      } catch (error) {}
+    });
+  });
+}
+
+function setupGroups() {
+  $$(".js-group-toggle").forEach((button) => {
+    const card = button.closest(".group-card");
+    if (!card) return;
+    const key = `pulse-group-${card.dataset.groupId || "other"}`;
+    let collapsed = false;
+    try {
+      collapsed = localStorage.getItem(key) === "1";
+    } catch (error) {}
+    if (collapsed) {
+      card.classList.add("collapsed");
+      button.setAttribute("aria-expanded", "false");
+    }
+    button.addEventListener("click", () => {
+      const next = !card.classList.contains("collapsed");
+      card.classList.toggle("collapsed", next);
+      button.setAttribute("aria-expanded", String(!next));
+      try {
+        localStorage.setItem(key, next ? "1" : "0");
+      } catch (error) {}
+    });
+  });
+}
+
+function setupSubscribe() {
+  const dialog = $("#subscribe-dialog");
+  const form = $("#subscribe-form");
+  if (!dialog || !form) return;
+  $$(".js-subscribe-open").forEach((button) => {
+    button.addEventListener("click", () => {
+      $("#subscribe-success").hidden = true;
+      form.hidden = false;
+      $("#subscribe-error").hidden = true;
+      openDialog(dialog);
+      setTimeout(() => $("#subscribe-email")?.focus(), 80);
+    });
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = $("#subscribe-submit");
+    const errorBox = $("#subscribe-error");
+    errorBox.hidden = true;
+    const email = $("#subscribe-email").value.trim();
+    const website = $("#subscribe-website")?.value || "";
+    if (!email) return;
+    button.disabled = true;
+    button.textContent = "Subscribing…";
+    try {
+      const response = await fetch("/api/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, website }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.error || "Could not subscribe right now.");
+      form.hidden = true;
+      $("#subscribe-success").hidden = false;
+    } catch (error) {
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+    } finally {
+      button.disabled = false;
+      button.textContent = "Subscribe";
+    }
+  });
+}
+
+function detailHead({ eyebrow, title, status, subtitle }) {
+  return `
+    <div class="detail-head">
+      <div>
+        <span class="eyebrow">${esc(eyebrow)}</span>
+        <h2 class="detail-title">${esc(title)}</h2>
+        ${subtitle ? `<p class="detail-subtitle">${esc(subtitle)}</p>` : ""}
+      </div>
+      <span class="detail-status status-${esc(status)}"><span class="status-dot status-${esc(status)}"></span>${esc(STATUS_LABELS[status] || status)}</span>
+    </div>`;
+}
+
+function monitorDialogContent(detail) {
+  const monitor = detail.monitor;
+  const history = Array.isArray(monitor.history) ? monitor.history : [];
+  const checks = Array.isArray(detail.recent_checks) ? detail.recent_checks : [];
+  const uptime = monitor.uptime_90d;
+  const stats = [
+    ["Uptime 24h", fmtPct(monitor.uptime_24h)],
+    ["Uptime 7d", fmtPct(monitor.uptime_7d)],
+    ["Uptime 30d", fmtPct(monitor.uptime_30d)],
+    ["Uptime 90d", fmtPct(uptime)],
+  ];
+  const lastCheck = monitor.last_checked_at ? fmtUtc(monitor.last_checked_at) : "Never";
+  const ssl = detail.ssl_expiry
+    ? `${fmtUtc(detail.ssl_expiry, false)}${typeof detail.ssl_days_left === "number" ? ` · ${detail.ssl_days_left} days left` : ""}`
+    : "Not available";
+  const responseChecks = checks.filter((check) => typeof check.response_ms === "number").reverse();
+  let chart = `<div class="chart-empty">No response time samples yet.</div>`;
+  if (responseChecks.length > 1) {
+    const width = 640;
+    const height = 110;
+    const pad = 8;
+    const max = Math.max(...responseChecks.map((check) => check.response_ms), 50);
+    const step = (width - pad * 2) / Math.max(1, responseChecks.length - 1);
+    const points = responseChecks.map((check, index) => {
+      const x = pad + index * step;
+      const y = height - pad - (check.response_ms / max) * (height - pad * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(" ");
+    const dots = responseChecks.map((check, index) => {
+      const x = pad + index * step;
+      const y = height - pad - (check.response_ms / max) * (height - pad * 2);
+      const color = check.status === "down" ? "var(--down)" : check.status === "degraded" ? "var(--degraded)" : "var(--accent)";
+      return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.2" fill="${color}"><title>${esc(fmtUtc(check.checked_at))} · ${esc(fmtMs(check.response_ms))}</title></circle>`;
+    }).join("");
+    chart = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Response time for recent checks" preserveAspectRatio="none">
+      <line x1="${pad}" y1="${height - pad}" x2="${width - pad}" y2="${height - pad}" stroke="var(--border)" stroke-width="1"/>
+      <polyline points="${points}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+      ${dots}
+    </svg>`;
+  }
+  const checkRows = checks.length ? checks.slice(0, 14).map((check) => `
+    <div class="check-row ${esc(check.in_maintenance ? "maintenance" : check.status)}">
+      <span class="check-dot"></span>
+      <span class="check-message">${esc(check.message || (check.in_maintenance ? "Maintenance check" : "No message"))}</span>
+      <span class="check-meta">${esc(fmtMs(check.response_ms))} · ${esc(fmtUtc(check.checked_at))}</span>
+    </div>`).join("") : `<div class="check-row"><span class="check-dot"></span><span class="check-message">No checks recorded yet.</span></div>`;
+  return `
+    ${detailHead({
+      eyebrow: monitor.type === "manual" ? "Manual component" : `${monitor.type} monitor`,
+      title: monitor.name,
+      status: monitor.status,
+      subtitle: monitor.description || `Last check ${lastCheck}`,
+    })}
+    <div class="detail-stats">
+      ${stats.map(([label, value]) => `<div class="detail-stat"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join("")}
+    </div>
+    <div class="detail-stats" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-top:-12px">
+      <div class="detail-stat"><span>Response</span><strong>${esc(fmtMs(monitor.response_ms))}</strong></div>
+      <div class="detail-stat"><span>Last check</span><strong style="font-size:12px;line-height:1.4">${esc(lastCheck)}</strong></div>
+      <div class="detail-stat"><span>TLS certificate</span><strong style="font-size:12px;line-height:1.4">${esc(ssl)}</strong></div>
+    </div>
+    ${monitor.type === "push" ? `<div class="muted-box" style="margin-top:18px">This is a passive monitor. It stays up while heartbeats arrive at least every ${esc(fmtDuration(monitor.interval_seconds || 60))}.</div>` : ""}
+    <div class="detail-section">
+      <h4>90-day uptime <span>${esc(fmtPct(uptime))}</span></h4>
+      <div class="detail-bars" aria-hidden="true">
+        ${history.map((bar) => `<span class="bar ${barClass(bar.percentage)}" title="${esc(bar.date)} · ${bar.percentage === null ? "No data" : fmtPct(bar.percentage)}"></span>`).join("")}
+      </div>
+      <div class="bars-scale"><span>90 days ago</span><span>Today</span></div>
+    </div>
+    <div class="detail-section">
+      <h4>Response time</h4>
+      <div class="chart-wrap">${chart}</div>
+    </div>
+    <div class="detail-section">
+      <h4>Recent checks <span>${checks.length} shown</span></h4>
+      <div class="checks-list">${checkRows}</div>
+    </div>`;
+}
+
+async function showMonitor(id) {
+  const dialog = $("#detail-dialog");
+  const body = $("#detail-dialog-body");
+  openDialog(dialog);
+  body.innerHTML = `<div class="empty-panel"><div class="is-loading" style="margin:0 auto 10px"></div>Loading monitor…</div>`;
+  try {
+    const response = await fetch(`/api/monitors/${encodeURIComponent(id)}`);
+    if (!response.ok) throw new Error("Monitor not found.");
+    const detail = await response.json();
+    $("#detail-dialog-eyebrow").textContent = "Monitor detail";
+    $("#detail-dialog-title").textContent = detail.monitor.name;
+    body.innerHTML = monitorDialogContent(detail);
+  } catch (error) {
+    body.innerHTML = `<div class="form-error">${esc(error.message)}</div>`;
+  }
+}
+
+function incidentDialogContent(incident) {
+  const statusClass = incident.status === "resolved" ? "up" : "down";
+  const updates = (incident.updates || []).slice().reverse().map((update) => `
+    <div class="incident-update">
+      <div class="update-head">
+        <span class="update-status">${esc(INCIDENT_LABELS[update.status] || update.status)}</span>
+        <span class="update-time">${esc(fmtUtc(update.created_at))}</span>
+      </div>
+      <p>${esc(update.message)}</p>
+    </div>`).join("");
+  return `
+    ${detailHead({
+      eyebrow: incident.auto ? "Automated incident" : "Incident",
+      title: incident.title,
+      status: statusClass,
+      subtitle: `${fmtUtc(incident.started_at)} · ${fmtDuration(incident.duration_seconds)}${incident.resolved_at ? " · Resolved" : " · Ongoing"}`,
+    })}
+    <div class="detail-stats" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+      <div class="detail-stat"><span>Status</span><strong style="font-size:13px">${esc(INCIDENT_LABELS[incident.status] || incident.status)}</strong></div>
+      <div class="detail-stat"><span>Severity</span><strong style="font-size:13px">${esc(incident.severity[0].toUpperCase() + incident.severity.slice(1))}</strong></div>
+      <div class="detail-stat"><span>Duration</span><strong style="font-size:13px">${esc(fmtDuration(incident.duration_seconds))}</strong></div>
+    </div>
+    ${incident.summary ? `<p class="muted" style="white-space:pre-line;font-size:12.5px">${esc(incident.summary)}</p>` : ""}
+    <div class="detail-section">
+      <h4>Affected services</h4>
+      <div class="muted-box">${incident.monitors.length ? incident.monitors.map((monitor) => `<span class="badge" style="margin:2px 4px 2px 0">${esc(monitor.name)}</span>`).join("") : "Status page wide"}</div>
+    </div>
+    <div class="detail-section">
+      <h4>Updates</h4>
+      <div class="incident-updates">${updates || `<p class="muted">No updates have been posted.</p>`}</div>
+    </div>`;
+}
+
+async function showIncident(id) {
+  const dialog = $("#detail-dialog");
+  const body = $("#detail-dialog-body");
+  openDialog(dialog);
+  body.innerHTML = `<div class="empty-panel"><div class="is-loading" style="margin:0 auto 10px"></div>Loading incident…</div>`;
+  try {
+    const response = await fetch(`/api/incidents/${encodeURIComponent(id)}`);
+    if (!response.ok) throw new Error("Incident not found.");
+    const incident = await response.json();
+    $("#detail-dialog-eyebrow").textContent = "Incident detail";
+    $("#detail-dialog-title").textContent = incident.title;
+    body.innerHTML = incidentDialogContent(incident);
+  } catch (error) {
+    body.innerHTML = `<div class="form-error">${esc(error.message)}</div>`;
+  }
+}
+
+function maintenanceDialogContent(item) {
+  const statusClass = item.effective_status === "completed" ? "up" : item.effective_status === "in_progress" ? "maintenance" : "pending";
+  const updates = (item.updates || []).slice().reverse().map((update) => `
+    <div class="incident-update">
+      <div class="update-head">
+        <span class="update-status">${esc(update.status.replace("_", " "))}</span>
+        <span class="update-time">${esc(fmtUtc(update.created_at))}</span>
+      </div>
+      <p>${esc(update.message)}</p>
+    </div>`).join("");
+  return `
+    ${detailHead({
+      eyebrow: "Maintenance window",
+      title: item.title,
+      status: statusClass,
+      subtitle: `${fmtUtc(item.start_at)} → ${fmtUtc(item.end_at)}`,
+    })}
+    ${item.summary ? `<p class="muted" style="white-space:pre-line;font-size:12.5px">${esc(item.summary)}</p>` : ""}
+    <div class="detail-section">
+      <h4>Affected services</h4>
+      <div class="muted-box">${item.affects_all ? "All services" : item.monitors.length ? item.monitors.map((monitor) => `<span class="badge" style="margin:2px 4px 2px 0">${esc(monitor.name)}</span>`).join("") : "No services selected"}</div>
+    </div>
+    <div class="detail-section">
+      <h4>Updates</h4>
+      <div class="incident-updates">${updates || `<p class="muted">No updates have been posted.</p>`}</div>
+    </div>`;
+}
+
+async function showMaintenance(id) {
+  const dialog = $("#detail-dialog");
+  const body = $("#detail-dialog-body");
+  openDialog(dialog);
+  body.innerHTML = `<div class="empty-panel"><div class="is-loading" style="margin:0 auto 10px"></div>Loading maintenance…</div>`;
+  try {
+    const response = await fetch(`/api/maintenance/${encodeURIComponent(id)}`);
+    if (!response.ok) throw new Error("Maintenance window not found.");
+    const item = await response.json();
+    $("#detail-dialog-eyebrow").textContent = "Maintenance detail";
+    $("#detail-dialog-title").textContent = item.title;
+    body.innerHTML = maintenanceDialogContent(item);
+  } catch (error) {
+    body.innerHTML = `<div class="form-error">${esc(error.message)}</div>`;
+  }
+}
+
+function setupDetailLinks() {
+  $$(".js-monitor").forEach((row) => {
+    row.addEventListener("click", () => showMonitor(row.dataset.monitorId));
+  });
+  $$(".js-incident").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      showIncident(button.dataset.incidentId);
+    });
+  });
+  $$(".js-maintenance").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      showMaintenance(button.dataset.maintenanceId);
+    });
+  });
+}
+
+function setHero(overall, headline, description) {
+  const title = $("#overall-headline");
+  if (!title) return;
+  title.textContent = headline;
+  const descriptionNode = $("#overall-description");
+  if (descriptionNode) descriptionNode.textContent = description;
+  const hero = $(".hero");
+  if (hero) {
+    hero.className = `hero state-${overall}`;
+  }
+  const orbit = $(".hero-orbit");
+  if (orbit) {
+    orbit.className = `hero-orbit state-${overall}`;
+    const label = $(".orbit-status strong");
+    if (label) label.textContent = GROUP_LABELS[overall] || "Operational";
+  }
+  const dot = $("#live-dot");
+  if (dot) dot.className = `status-dot status-${overall}`;
+}
+
+function setupLiveStatus() {
+  const groupsRoot = $("#groups");
+  if (!groupsRoot && !$("#overall-headline")) return;
+  let incidentCount = $$(".alert-banner:not(.maintenance)").length;
+  let maintenanceCount = $$(".alert-banner.maintenance").length;
+  let initialised = false;
+  let busy = false;
+  async function refresh() {
+    if (busy || document.hidden) return;
+    busy = true;
+    try {
+      const response = await fetch("/api/status", { cache: "no-store" });
+      if (!response.ok) return;
+      const snapshot = await response.json();
+      setHero(snapshot.overall, snapshot.headline, snapshot.description);
+      const last = $("#last-updated");
+      if (last) last.textContent = fmtUtc(snapshot.updated_at);
+      const byId = new Map();
+      for (const group of snapshot.groups) {
+        const groupLabel = $(`#group-status-${group.id ?? "other"}`);
+        if (groupLabel) {
+          groupLabel.textContent = GROUP_LABELS[group.status] || group.status;
+          const container = groupLabel.closest(".group-status");
+          if (container) container.className = `group-status status-${group.status}`;
+          const dot = container?.querySelector(".status-dot");
+          if (dot) dot.className = `status-dot status-${group.status}`;
+        }
+        for (const monitor of group.monitors) byId.set(String(monitor.id), monitor);
+      }
+      $$("[data-monitor-id]").forEach((row) => {
+        const monitor = byId.get(String(row.dataset.monitorId));
+        if (!monitor) return;
+        const dot = row.querySelector("[data-status-dot]");
+        if (dot) dot.className = `status-dot status-${monitor.status}`;
+        const label = row.querySelector("[data-status-label]");
+        if (label) label.textContent = STATUS_LABELS[monitor.status] || monitor.status;
+        const uptime = row.querySelector("[data-uptime]");
+        if (uptime) uptime.textContent = fmtPct(monitor.uptime_90d);
+        const responseTime = row.querySelector("[data-response]");
+        if (responseTime) responseTime.textContent = fmtMs(monitor.response_ms);
+      });
+      if (initialised) {
+        const nextIncidents = snapshot.incidents.length;
+        const nextMaintenance = snapshot.maintenances.length;
+        if (nextIncidents !== incidentCount || nextMaintenance !== maintenanceCount) {
+          setTimeout(() => window.location.reload(), 350);
+        }
+      }
+      initialised = true;
+    } catch (error) {
+      // A transient network failure should not disturb the page.
+    } finally {
+      busy = false;
+    }
+  }
+  refresh();
+  setInterval(refresh, 30000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refresh();
+  });
+}
+
+function setupHistoryFilters() {
+  const controls = $("[data-history-controls]");
+  if (!controls) return;
+  const tabs = $$("[data-kind-filter]", controls);
+  const search = $(".js-history-search", controls);
+  const entries = $$("#history-results .history-entry");
+  const empty = $("#history-empty");
+  let kind = tabs.find((tab) => tab.classList.contains("active"))?.dataset.kindFilter || "all";
+  let query = (search?.value || "").trim().toLowerCase();
+
+  function apply() {
+    let visible = 0;
+    for (const entry of entries) {
+      const kindMatch = kind === "all" || entry.dataset.kind === kind;
+      const queryMatch = !query || (entry.dataset.search || "").includes(query);
+      const show = kindMatch && queryMatch;
+      entry.hidden = !show;
+      if (show) visible += 1;
+    }
+    $$("[data-month-group]").forEach((group) => {
+      group.hidden = !group.querySelector(".history-entry:not([hidden])");
+    });
+    if (empty) empty.hidden = visible !== 0 || entries.length === 0;
+    const params = new URLSearchParams(window.location.search);
+    if (kind === "all") params.delete("kind"); else params.set("kind", kind);
+    if (query) params.set("q", query); else params.delete("q");
+    const next = `${window.location.pathname}${params.toString() ? `?${params}` : ""}`;
+    window.history.replaceState({}, "", next);
+  }
+
+  tabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      tabs.forEach((item) => item.classList.toggle("active", item === tab));
+      kind = tab.dataset.kindFilter || "all";
+      apply();
+    });
+  });
+  if (search) {
+    let timer = 0;
+    search.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        query = search.value.trim().toLowerCase();
+        apply();
+      }, 80);
+    });
+  }
+  apply();
+}
+
+function setupMobileNav() {
+  const toggle = $("#sidebar-toggle");
+  if (!toggle) return;
+  toggle.addEventListener("click", () => document.body.classList.toggle("sidebar-open"));
+  document.addEventListener("click", (event) => {
+    if (!document.body.classList.contains("sidebar-open")) return;
+    if (event.target.closest(".admin-sidebar") || event.target.closest("#sidebar-toggle")) return;
+    document.body.classList.remove("sidebar-open");
+  });
+}
+
+setupTheme();
+setupDialogs();
+setupGroups();
+setupSubscribe();
+setupDetailLinks();
+setupLiveStatus();
+setupHistoryFilters();
+setupMobileNav();

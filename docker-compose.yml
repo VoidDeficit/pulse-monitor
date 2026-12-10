@@ -1,0 +1,25 @@
+services:
+  pulse:
+    build: .
+    container_name: pulse
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    volumes:
+      - pulse-data:/data
+    environment:
+      PULSE_DATA_DIR: /data
+      PULSE_PORT: 3001
+      # Set this when served over HTTPS through a proxy:
+      # PULSE_SECURE_COOKIES: "true"
+      # PULSE_TRUST_PROXY: "true"
+      # PULSE_BASE_URL: "https://status.example.com"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3001/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  pulse-data:

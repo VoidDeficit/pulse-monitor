@@ -1,0 +1,1484 @@
+const boot = JSON.parse(document.getElementById("pulse-admin-data").textContent);
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+const state = {
+  user: boot.user,
+  csrf: boot.csrf,
+  statusPage: boot.status_page,
+  settings: boot.app_settings,
+  groups: boot.groups || [],
+  monitors: boot.monitors || [],
+  notifications: boot.notifications || [],
+  view: "dashboard",
+  overview: null,
+  incidents: null,
+  maintenance: null,
+  subscribers: null,
+};
+
+const TITLES = {
+  dashboard: ["Dashboard", "Live overview of your monitors and incidents."],
+  monitors: ["Monitors", "HTTP, keyword, TCP, ping, DNS, push and manual checks."],
+  incidents: ["Incidents", "Investigate, update and resolve outages."],
+  maintenance: ["Maintenance", "Plan windows that pause incidents and show on the status page."],
+  notifications: ["Notifications", "Send alerts to Discord, Slack, Telegram, email and more."],
+  "status-page": ["Status page", "Brand, group and publish your public page."],
+  settings: ["Settings", "Account, retention and subscriber settings."],
+};
+
+const STATUS_LABELS = {
+  up: "Operational",
+  down: "Down",
+  degraded: "Degraded",
+  maintenance: "Maintenance",
+  paused: "Paused",
+  pending: "Pending",
+};
+
+const TYPE_LABELS = {
+  http: "HTTP(S)",
+  keyword: "Keyword",
+  tcp: "TCP port",
+  ping: "Ping",
+  dns: "DNS",
+  push: "Push",
+  manual: "Manual",
+};
+
+const EVENT_LABELS = {
+  down: "Down",
+  up: "Recovered",
+  degraded: "Degraded",
+  incident: "Incident updates",
+  maintenance: "Maintenance",
+  ssl: "TLS expiry",
+};
+
+const NOTIFICATION_LABELS = {
+  webhook: "Webhook",
+  discord: "Discord",
+  slack: "Slack",
+  telegram: "Telegram",
+  smtp: "Email / SMTP",
+  ntfy: "ntfy",
+};
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  }[character]));
+}
+
+function fmtPct(value) {
+  return typeof value === "number" && Number.isFinite(value) ? `${value.toFixed(2)}%` : "—";
+}
+
+function fmtMs(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+  return value < 1000 ? `${value.toFixed(0)} ms` : `${(value / 1000).toFixed(2)} s`;
+}
+
+function fmtDate(value, withTime = true) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "UTC",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    ...(withTime ? { hour: "2-digit", minute: "2-digit", hour12: false } : {}),
+  }).format(date) + (withTime ? " UTC" : "");
+}
+
+function fmtAgo(value) {
+  if (!value) return "Never";
+  const diff = Math.max(0, Date.now() - new Date(value).getTime());
+  const seconds = Math.floor(diff / 1000);
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
+function fmtDuration(seconds) {
+  const value = Math.max(0, Number(seconds) || 0);
+  if (value < 60) return `${Math.round(value)}s`;
+  const minutes = Math.floor(value / 60);
+  if (minutes < 60) return `${minutes}m ${Math.round(value % 60)}s`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ${minutes % 60}m`;
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
+function toLocalInput(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 16);
+}
+
+function statusClass(status) {
+  return ["up", "down", "degraded", "maintenance", "paused", "pending"].includes(status) ? status : "pending";
+}
+
+function badge(status, label) {
+  return `<span class="badge ${statusClass(status)}"><span class="badge-dot"></span>${esc(label || STATUS_LABELS[status] || status)}</span>`;
+}
+
+function icon(name) {
+  const paths = {
+    search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+    trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"/><path d="M10 11v6M14 11v6"/>',
+    refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>',
+    pause: '<path d="M8 5v14M16 5v14"/>',
+    play: '<path d="m7 4 13 8-13 8V4Z"/>',
+    external: '<path d="M14 3h7v7M10 14 21 3M21 14v7H3V3h7"/>',
+    close: '<path d="m6 6 12 12M18 6 6 18"/>',
+    send: '<path d="m22 2-7 20-4-9-9-4 20-7Z"/><path d="M22 2 11 13"/>',
+    check: '<path d="m5 12 4 4L19 6"/>',
+  };
+  return `<svg class="icon" viewBox="0 0 24 24">${paths[name] || ""}</svg>`;
+}
+
+function toast(message, type = "ok") {
+  const stack = $("#toast-stack");
+  const node = document.createElement("div");
+  node.className = `toast ${type === "error" ? "error" : "ok"}`;
+  node.innerHTML = `<span class="status-dot ${type === "error" ? "status-down" : "status-up"}"></span><span>${esc(message)}</span>`;
+  stack.appendChild(node);
+  setTimeout(() => node.remove(), 4500);
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    method: options.method || "GET",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": state.csrf,
+      ...(options.headers || {}),
+    },
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    cache: "no-store",
+  });
+  if (response.status === 401) {
+    window.location.href = "/login?next=/admin";
+    throw new Error("Session expired.");
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
+  return data;
+}
+
+function openModal({ eyebrow = "Pulse", title, body = "", footer = "", small = false, onOpen }) {
+  const dialog = $("#admin-dialog");
+  if (dialog.open) dialog.close();
+  dialog.classList.toggle("modal-sm", small);
+  $("#admin-dialog-eyebrow").textContent = eyebrow;
+  $("#admin-dialog-title").textContent = title;
+  $("#admin-dialog-body").innerHTML = body;
+  $("#admin-dialog-foot").innerHTML = footer;
+  dialog.showModal();
+  document.body.classList.add("no-scroll");
+  onOpen?.();
+}
+
+function closeModal() {
+  const dialog = $("#admin-dialog");
+  if (dialog.open) dialog.close();
+  document.body.classList.remove("no-scroll");
+}
+
+function modalError(message) {
+  let box = $("#modal-form-error");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "modal-form-error";
+    box.className = "form-error";
+    $("#admin-dialog-body").prepend(box);
+  }
+  box.textContent = message;
+  box.hidden = false;
+}
+
+async function confirmAction(title, message, confirmLabel = "Delete") {
+  return new Promise((resolve) => {
+    openModal({
+      eyebrow: "Confirm",
+      title,
+      small: true,
+      body: `<p class="muted" style="font-size:12.5px">${esc(message)}</p>`,
+      footer: `<button class="btn btn-ghost" type="button" data-close-dialog>Cancel</button><button class="btn btn-danger" type="button" id="confirm-action">${esc(confirmLabel)}</button>`,
+      onOpen() {
+        $("#confirm-action").addEventListener("click", () => {
+          closeModal();
+          resolve(true);
+        });
+      },
+    });
+    $("#admin-dialog").addEventListener("close", () => resolve(false), { once: true });
+  });
+}
+
+function setNav(view) {
+  $$("[data-view]").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
+  const [title] = TITLES[view] || TITLES.dashboard;
+  $("#topbar-title").textContent = title;
+  document.title = `${title} · Pulse`;
+}
+
+function updateNavCounts() {
+  const count = (value) => (typeof value === "number" ? value : 0);
+  const monitorCount = $("[data-nav-count='monitors']");
+  if (monitorCount) monitorCount.textContent = String(state.monitors.length);
+  const incidentCount = $("[data-nav-count='incidents']");
+  if (incidentCount) {
+    const active = (state.overview?.active_incidents || state.incidents?.filter((incident) => incident.status !== "resolved") || []).length;
+    incidentCount.textContent = String(active);
+  }
+}
+
+function loading() {
+  return `<div class="panel"><div class="panel-body"><div class="is-loading"></div> <span class="muted" style="margin-left:8px">Loading…</span></div></div>`;
+}
+
+function errorPanel(error) {
+  return `<div class="panel"><div class="panel-body"><div class="form-error">${esc(error.message || String(error))}</div></div></div>`;
+}
+
+function refreshView() {
+  return route(true);
+}
+
+/* ------------------------------------------------------------------ router */
+const routes = {
+  dashboard: loadDashboard,
+  monitors: loadMonitors,
+  incidents: loadIncidents,
+  maintenance: loadMaintenance,
+  notifications: loadNotifications,
+  "status-page": loadStatusPage,
+  settings: loadSettings,
+};
+
+async function route(force = false) {
+  const hash = window.location.hash.replace(/^#\/?/, "");
+  const next = routes[hash] ? hash : "dashboard";
+  if (!force && state.view === next && $("#admin-view").dataset.loaded === "1") return;
+  state.view = next;
+  setNav(next);
+  const view = $("#admin-view");
+  view.dataset.loaded = "0";
+  view.innerHTML = loading();
+  document.body.classList.remove("sidebar-open");
+  try {
+    await routes[next]();
+    view.dataset.loaded = "1";
+    updateNavCounts();
+  } catch (error) {
+    view.innerHTML = errorPanel(error);
+  }
+}
+
+/* ------------------------------------------------------------------ dashboard */
+async function loadDashboard() {
+  const data = await api("/api/admin/overview");
+  state.overview = data;
+  state.monitors = data.monitors;
+  state.groups = data.groups;
+  $("#topbar-status").textContent = data.stats.monitors.down > 0 ? "Attention" : "All clear";
+  $("#topbar-status").className = `badge ${data.stats.monitors.down > 0 ? "down" : "ok"}`;
+  const view = $("#admin-view");
+  view.innerHTML = renderDashboard(data);
+  bindDashboard();
+}
+
+function renderDashboard(data) {
+  const counts = data.stats.monitors;
+  const monitorRows = data.monitors.slice(0, 9).map((monitor) => {
+    const status = monitorStatus(monitor);
+    return `<tr>
+      <td><div class="cell-main">${esc(monitor.name)}</div><div class="cell-sub">${esc(TYPE_LABELS[monitor.type] || monitor.type)} · ${esc(monitorTarget(monitor))}</div></td>
+      <td><span class="status-cell"><span class="status-dot status-${statusClass(status)}"></span>${esc(STATUS_LABELS[status] || status)}</span></td>
+      <td class="table-num">${esc(fmtMs(monitor.last_response_ms))}</td>
+      <td class="table-num muted">${esc(fmtAgo(monitor.last_checked_at))}</td>
+      <td><div class="cell-actions"><button class="btn btn-ghost btn-sm" type="button" data-dashboard-edit="${monitor.id}">${icon("edit")} Edit</button></div></td>
+    </tr>`;
+  }).join("");
+
+  const incidents = data.active_incidents.length
+    ? data.active_incidents.map((incident) => `<div class="quick-item">
+        <span class="status-dot status-down"></span>
+        <span class="quick-copy"><strong>${esc(incident.title)}</strong><span>${esc(incident.monitors.map((monitor) => monitor.name).join(", ") || "Status page")} · ${esc(fmtDuration(incident.duration_seconds))}</span></span>
+        <span class="quick-time">${esc(fmtAgo(incident.started_at))}</span>
+      </div>`).join("")
+    : `<div class="empty-panel"><strong>No active incidents</strong>Everything is quiet right now.</div>`;
+
+  const checks = data.recent_checks.length
+    ? data.recent_checks.slice(0, 8).map((check) => `<div class="quick-item">
+        <span class="status-dot status-${check.in_maintenance ? "maintenance" : statusClass(check.status)}"></span>
+        <span class="quick-copy"><strong>${esc(check.monitor_name)}</strong><span>${esc(check.message || "Check completed")}</span></span>
+        <span class="quick-time">${esc(fmtAgo(check.checked_at))}</span>
+      </div>`).join("")
+    : `<div class="empty-panel"><strong>No checks yet</strong>Add a monitor to start collecting data.</div>`;
+
+  return `
+    <div class="page-head">
+      <div><h1>Dashboard</h1><p>${esc(TITLES.dashboard[1])}</p></div>
+      <div class="page-actions">
+        <button class="btn btn-ghost btn-sm" type="button" data-refresh>${icon("refresh")} Refresh</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-new-incident>${icon("plus")} Incident</button>
+        <button class="btn btn-primary btn-sm" type="button" data-new-monitor>${icon("plus")} Add monitor</button>
+      </div>
+    </div>
+    <div class="stats-grid">
+      <div class="stat-card"><div class="stat-label">Monitors</div><div class="stat-value">${counts.total}</div><div class="stat-sub">${counts.up} operational · ${counts.down} down</div></div>
+      <div class="stat-card"><div class="stat-label">Operational</div><div class="stat-value">${counts.total ? Math.round((counts.up / Math.max(1, counts.total - counts.paused)) * 100) : 0}<small>%</small></div><div class="stat-sub">${counts.degraded} degraded · ${counts.maintenance} in maintenance</div></div>
+      <div class="stat-card"><div class="stat-label">Avg response · 1h</div><div class="stat-value">${esc(fmtMs(data.stats.avg_response_ms))}</div><div class="stat-sub">Across all checks</div></div>
+      <div class="stat-card"><div class="stat-label">Active incidents</div><div class="stat-value">${data.stats.active_incidents}</div><div class="stat-sub">${data.stats.subscribers} status subscribers</div></div>
+    </div>
+    <div class="dashboard-grid">
+      <div class="panel">
+        <div class="panel-head"><div><h2>Monitor health</h2><p>Current state of every check.</p></div><a class="btn btn-ghost btn-sm" href="#/monitors">Manage ${icon("external")}</a></div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Monitor</th><th>Status</th><th>Response</th><th>Last check</th><th></th></tr></thead>
+            <tbody>${monitorRows || `<tr class="empty-row"><td colspan="5">No monitors yet. Add your first check.</td></tr>`}</tbody>
+          </table>
+        </div>
+      </div>
+      <div>
+        <div class="panel">
+          <div class="panel-head"><div><h2>Active incidents</h2><p>What needs attention.</p></div><a class="btn btn-ghost btn-sm" href="#/incidents">All</a></div>
+          <div class="quick-list">${incidents}</div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><div><h2>Recent checks</h2><p>Latest heartbeats.</p></div></div>
+          <div class="quick-list">${checks}</div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function bindDashboard() {
+  $$("[data-refresh]").forEach((button) => button.addEventListener("click", refreshView));
+  $$("[data-new-monitor]").forEach((button) => button.addEventListener("click", () => openMonitorForm(null)));
+  $$("[data-new-incident]").forEach((button) => button.addEventListener("click", openIncidentForm));
+  $$("[data-dashboard-edit]").forEach((button) => button.addEventListener("click", () => {
+    const monitor = state.monitors.find((item) => String(item.id) === button.dataset.dashboardEdit);
+    if (monitor) openMonitorForm(monitor);
+  }));
+}
+
+function monitorStatus(monitor) {
+  if (!monitor.active) return "paused";
+  return monitor.last_status || "pending";
+}
+
+function monitorTarget(monitor) {
+  if (monitor.type === "http" || monitor.type === "keyword") return monitor.url || "No URL";
+  if (monitor.type === "tcp") return `${monitor.hostname || "host"}:${monitor.port || "port"}`;
+  if (monitor.type === "ping" || monitor.type === "dns") return monitor.hostname || "No hostname";
+  if (monitor.type === "push") return "Heartbeat endpoint";
+  return "Manual component";
+}
+
+/* ------------------------------------------------------------------ monitors */
+async function loadMonitors() {
+  const data = await api("/api/admin/monitors");
+  state.monitors = data.monitors;
+  state.groups = data.groups;
+  state.notifications = data.notifications;
+  const view = $("#admin-view");
+  view.innerHTML = renderMonitors();
+  bindMonitors();
+}
+
+function renderMonitors() {
+  return `
+    <div class="page-head">
+      <div><h1>Monitors</h1><p>${esc(TITLES.monitors[1])}</p></div>
+      <div class="page-actions">
+        <button class="btn btn-ghost btn-sm" type="button" data-refresh>${icon("refresh")} Refresh</button>
+        <button class="btn btn-primary btn-sm" type="button" data-new-monitor>${icon("plus")} Add monitor</button>
+      </div>
+    </div>
+    <div class="toolbar">
+      <label class="search-wrap"><span class="sr-only">Search monitors</span>${icon("search")}<input class="input" type="search" id="monitor-search" placeholder="Search monitors…"></label>
+      <select class="select" id="monitor-type-filter"><option value="all">All types</option>${Object.entries(TYPE_LABELS).map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select>
+      <span class="badge" id="monitor-visible-count">${state.monitors.length} monitors</span>
+    </div>
+    <div class="panel"><div class="table-wrap">
+      <table class="table" id="monitors-table">
+        <thead><tr><th>Monitor</th><th>Type</th><th>Group</th><th>Status</th><th>Response</th><th>Interval</th><th>Last check</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div></div>`;
+}
+
+function monitorRows() {
+  return state.monitors.map((monitor) => {
+    const status = monitorStatus(monitor);
+    return `<tr data-monitor-row="${monitor.id}" data-type="${esc(monitor.type)}" data-search="${esc((monitor.name + " " + monitorTarget(monitor) + " " + (monitor.group_name || "")).toLowerCase())}">
+      <td><div class="cell-main">${esc(monitor.name)}</div><div class="cell-sub">${esc(monitorTarget(monitor))}</div></td>
+      <td><span class="badge">${esc(TYPE_LABELS[monitor.type] || monitor.type)}</span></td>
+      <td class="muted">${esc(monitor.group_name || "Ungrouped")}</td>
+      <td><span class="status-cell"><span class="status-dot status-${statusClass(status)}"></span>${esc(STATUS_LABELS[status] || status)}</span></td>
+      <td class="table-num">${esc(fmtMs(monitor.last_response_ms))}</td>
+      <td class="table-num muted">${esc(fmtDuration(monitor.interval_seconds))}</td>
+      <td class="table-num muted">${esc(fmtAgo(monitor.last_checked_at))}</td>
+      <td><div class="cell-actions">
+        ${monitor.type !== "manual" && monitor.type !== "push" ? `<button class="btn btn-ghost btn-sm" type="button" title="Check now" data-check="${monitor.id}">${icon("refresh")}</button>` : ""}
+        <button class="btn btn-ghost btn-sm" type="button" title="${monitor.active ? "Pause" : "Resume"}" data-toggle="${monitor.id}">${monitor.active ? icon("pause") : icon("play")}</button>
+        <button class="btn btn-ghost btn-sm" type="button" title="Edit" data-edit="${monitor.id}">${icon("edit")}</button>
+        <button class="btn btn-ghost btn-sm" type="button" title="Delete" data-delete="${monitor.id}">${icon("trash")}</button>
+      </div></td>
+    </tr>`;
+  }).join("");
+}
+
+function bindMonitors() {
+  const tbody = $("#monitors-table tbody");
+  tbody.innerHTML = monitorRows() || `<tr class="empty-row"><td colspan="8">No monitors yet. Add your first check.</td></tr>`;
+  const search = $("#monitor-search");
+  const filter = $("#monitor-type-filter");
+  const applyFilter = () => {
+    const query = (search?.value || "").trim().toLowerCase();
+    const type = filter?.value || "all";
+    let visible = 0;
+    $$("[data-monitor-row]").forEach((row) => {
+      const show = (type === "all" || row.dataset.type === type) && (!query || row.dataset.search.includes(query));
+      row.hidden = !show;
+      if (show) visible += 1;
+    });
+    $("#monitor-visible-count").textContent = `${visible} monitor${visible === 1 ? "" : "s"}`;
+  };
+  search?.addEventListener("input", applyFilter);
+  filter?.addEventListener("change", applyFilter);
+  $$("[data-new-monitor]").forEach((button) => button.addEventListener("click", () => openMonitorForm(null)));
+  $$("[data-refresh]").forEach((button) => button.addEventListener("click", refreshView));
+  $$("[data-edit]").forEach((button) => button.addEventListener("click", () => {
+    const monitor = state.monitors.find((item) => String(item.id) === button.dataset.edit);
+    if (monitor) openMonitorForm(monitor);
+  }));
+  $$("[data-check]").forEach((button) => button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      await api(`/api/admin/monitors/${button.dataset.check}/check`, { method: "POST" });
+      toast("Check queued.");
+      setTimeout(refreshView, 1200);
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  }));
+  $$("[data-toggle]").forEach((button) => button.addEventListener("click", async () => {
+    const monitor = state.monitors.find((item) => String(item.id) === button.dataset.toggle);
+    if (!monitor) return;
+    try {
+      await api(`/api/admin/monitors/${monitor.id}/${monitor.active ? "pause" : "resume"}`, { method: "POST" });
+      toast(monitor.active ? "Monitor paused." : "Monitor resumed.");
+      await loadMonitors();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }));
+  $$("[data-delete]").forEach((button) => button.addEventListener("click", async () => {
+    const monitor = state.monitors.find((item) => String(item.id) === button.dataset.delete);
+    if (!monitor) return;
+    if (!(await confirmAction("Delete monitor?", `${monitor.name} and all of its check history will be removed.`))) return;
+    try {
+      await api(`/api/admin/monitors/${monitor.id}`, { method: "DELETE" });
+      toast("Monitor deleted.");
+      await loadMonitors();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }));
+}
+
+function groupOptions(selected) {
+  return `<option value="0">Ungrouped</option>${state.groups.map((group) => `<option value="${group.id}" ${String(group.id) === String(selected) ? "selected" : ""}>${esc(group.name)}</option>`).join("")}`;
+}
+
+function notificationChecks(selected = []) {
+  if (!state.notifications.length) return `<p class="field-hint">No notification integrations yet. You can add them in Notifications.</p>`;
+  return `<div class="check-grid">${state.notifications.map((notification) => `<label class="check-card"><input type="checkbox" name="notification_ids" value="${notification.id}" ${selected.map(String).includes(String(notification.id)) ? "checked" : ""}><span>${esc(notification.name)}<small>${esc(NOTIFICATION_LABELS[notification.type] || notification.type)}</small></span></label>`).join("")}</div>`;
+}
+
+function monitorForm(monitor) {
+  const isEdit = Boolean(monitor);
+  const m = monitor || {
+    type: "http",
+    method: "GET",
+    accepted_status_codes: "200-299",
+    interval_seconds: 60,
+    timeout_seconds: 10,
+    retries: 0,
+    retry_interval_seconds: 30,
+    ssl_warning_days: 14,
+    push_grace_seconds: 60,
+    follow_redirects: true,
+    active: true,
+    keyword_type: "contains",
+    dns_record_type: "A",
+    manual_status: "up",
+    notification_ids: [],
+  };
+  return `<form class="modal-form" id="monitor-form">
+    <div class="form-grid">
+      <div class="field span-2"><label for="monitor-name">Name</label><input class="input" id="monitor-name" name="name" value="${esc(m.name || "")}" placeholder="Website" required maxlength="80"></div>
+      <div class="field"><label for="monitor-type">Type</label><select class="select" id="monitor-type" name="type">${Object.entries(TYPE_LABELS).map(([value, label]) => `<option value="${value}" ${m.type === value ? "selected" : ""}>${label}</option>`).join("")}</select></div>
+      <div class="field"><label for="monitor-group">Group</label><select class="select" id="monitor-group" name="group_id">${groupOptions(m.group_id)}</select></div>
+      <div class="field span-2"><label for="monitor-description">Description</label><input class="input" id="monitor-description" name="description" value="${esc(m.description || "")}" placeholder="Optional note shown on the status page" maxlength="160"></div>
+    </div>
+    <div data-type-section="http keyword">
+      <div class="form-grid">
+        <div class="field span-2"><label for="monitor-url">URL</label><input class="input" id="monitor-url" name="url" value="${esc(m.url || "")}" placeholder="https://example.com/health"></div>
+        <div class="field"><label for="monitor-method">Method</label><select class="select" id="monitor-method" name="method">${["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].map((method) => `<option value="${method}" ${m.method === method ? "selected" : ""}>${method}</option>`).join("")}</select></div>
+        <div class="field"><label for="monitor-status-codes">Accepted status codes</label><input class="input" id="monitor-status-codes" name="accepted_status_codes" value="${esc(m.accepted_status_codes || "200-299")}" placeholder="200-299"></div>
+        <div class="field span-2" data-type-section="keyword">
+          <label for="monitor-keyword">Keyword</label>
+          <div style="display:flex;gap:8px">
+            <input class="input" id="monitor-keyword" name="keyword" value="${esc(m.keyword || "")}" placeholder="Expected text in the response">
+            <select class="select" id="monitor-keyword-type" name="keyword_type" style="max-width:160px"><option value="contains" ${m.keyword_type === "contains" ? "selected" : ""}>Contains</option><option value="not_contains" ${m.keyword_type === "not_contains" ? "selected" : ""}>Does not contain</option></select>
+          </div>
+        </div>
+        <label class="check-card span-2"><input type="checkbox" name="keyword_case_sensitive" ${m.keyword_case_sensitive ? "checked" : ""}><span>Case-sensitive keyword match</span></label>
+        <label class="check-card"><input type="checkbox" name="follow_redirects" ${m.follow_redirects ? "checked" : ""}><span>Follow redirects</span></label>
+        <label class="check-card"><input type="checkbox" name="ignore_tls" ${m.ignore_tls ? "checked" : ""}><span>Ignore TLS errors</span></label>
+        <div class="field span-2"><label for="monitor-headers">Custom headers (JSON, optional)</label><textarea class="textarea" id="monitor-headers" name="headers_json" rows="2" placeholder='{"Authorization":"Bearer …"}'>${esc(m.headers_json || "")}</textarea></div>
+        <div class="field span-2"><label for="monitor-body">Request body (optional)</label><textarea class="textarea" id="monitor-body" name="body" rows="2" placeholder="Only used for POST/PUT/PATCH requests">${esc(m.body || "")}</textarea></div>
+      </div>
+    </div>
+    <div data-type-section="tcp">
+      <div class="form-grid">
+        <div class="field"><label for="monitor-hostname-tcp">Hostname</label><input class="input" id="monitor-hostname-tcp" name="hostname" value="${esc(m.hostname || "")}" placeholder="db.example.com"></div>
+        <div class="field"><label for="monitor-port">Port</label><input class="input" id="monitor-port" name="port" type="number" min="1" max="65535" value="${esc(m.port || "")}" placeholder="5432"></div>
+      </div>
+    </div>
+    <div data-type-section="ping dns">
+      <div class="form-grid">
+        <div class="field"><label for="monitor-hostname-network">Hostname</label><input class="input" id="monitor-hostname-network" name="hostname" value="${esc(m.hostname || "")}" placeholder="example.com"></div>
+        <div class="field" data-type-section="dns"><label for="monitor-dns-type">Record type</label><select class="select" id="monitor-dns-type" name="dns_record_type">${["A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV"].map((record) => `<option value="${record}" ${m.dns_record_type === record ? "selected" : ""}>${record}</option>`).join("")}</select></div>
+        <div class="field" data-type-section="dns"><label for="monitor-dns-resolver">Resolver (optional)</label><input class="input" id="monitor-dns-resolver" name="dns_resolver" value="${esc(m.dns_resolver || "")}" placeholder="1.1.1.1"></div>
+      </div>
+    </div>
+    <div data-type-section="push">
+      <div class="form-grid">
+        <div class="field span-2"><label for="monitor-grace">Heartbeat grace period (seconds)</label><input class="input" id="monitor-grace" name="push_grace_seconds" type="number" min="0" max="86400" value="${esc(m.push_grace_seconds || 60)}"><span class="field-hint">${isEdit && m.push_url ? `Send heartbeats to <span class="inline-code">${esc(m.push_url)}</span>` : "A unique heartbeat URL is generated after saving."}</span></div>
+      </div>
+    </div>
+    <div data-type-section="manual">
+      <div class="field"><label for="monitor-manual-status">Manual status</label><select class="select" id="monitor-manual-status" name="manual_status">${["up", "degraded", "down"].map((status) => `<option value="${status}" ${m.manual_status === status ? "selected" : ""}>${STATUS_LABELS[status]}</option>`).join("")}</select><span class="field-hint">Manual components show a set state and do not run checks.</span></div>
+    </div>
+    <div class="modal-section">
+      <h3>Schedule</h3>
+      <div class="form-grid">
+        <div class="field"><label for="monitor-interval">Interval (seconds)</label><input class="input" id="monitor-interval" name="interval_seconds" type="number" min="10" max="86400" value="${esc(m.interval_seconds)}"></div>
+        <div class="field"><label for="monitor-timeout">Timeout (seconds)</label><input class="input" id="monitor-timeout" name="timeout_seconds" type="number" min="1" max="120" step="0.5" value="${esc(m.timeout_seconds)}"></div>
+        <div class="field"><label for="monitor-retries">Retries before down</label><input class="input" id="monitor-retries" name="retries" type="number" min="0" max="10" value="${esc(m.retries)}"></div>
+        <div class="field"><label for="monitor-retry-interval">Retry interval (seconds)</label><input class="input" id="monitor-retry-interval" name="retry_interval_seconds" type="number" min="10" max="3600" value="${esc(m.retry_interval_seconds)}"></div>
+        <div class="field"><label for="monitor-slow">Slow threshold (ms, optional)</label><input class="input" id="monitor-slow" name="slow_threshold_ms" type="number" min="1" value="${m.slow_threshold_ms || ""}" placeholder="e.g. 1200"></div>
+        <div class="field"><label for="monitor-ssl">TLS warning (days)</label><input class="input" id="monitor-ssl" name="ssl_warning_days" type="number" min="1" max="365" value="${esc(m.ssl_warning_days)}"></div>
+      </div>
+      <label class="check-card" style="margin-top:10px"><input type="checkbox" name="active" ${m.active !== false ? "checked" : ""}><span>Monitor is active<small>Paused monitors are hidden from the public page.</small></span></label>
+    </div>
+    <div class="modal-section">
+      <h3>Notifications</h3>
+      ${notificationChecks(m.notification_ids || [])}
+    </div>
+    <div class="form-error" id="modal-form-error" hidden></div>
+  </form>`;
+}
+
+function openMonitorForm(monitor) {
+  const isEdit = Boolean(monitor);
+  openModal({
+    eyebrow: isEdit ? "Edit monitor" : "New monitor",
+    title: isEdit ? monitor.name : "Add monitor",
+    body: monitorForm(monitor),
+    footer: `<button class="btn btn-ghost" type="button" data-close-dialog>Cancel</button><button class="btn btn-primary" type="submit" form="monitor-form" id="monitor-save">${isEdit ? "Save changes" : "Create monitor"}</button>`,
+    onOpen() {
+      const form = $("#monitor-form");
+      const type = $("#monitor-type");
+      const applyType = () => {
+        const value = type.value;
+        $$("[data-type-section]").forEach((section) => {
+          const types = section.dataset.typeSection.split(" ");
+          section.hidden = !types.includes(value);
+        });
+      };
+      type.addEventListener("change", applyType);
+      applyType();
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const save = $("#monitor-save");
+        save.disabled = true;
+        const errorBox = $("#modal-form-error");
+        errorBox.hidden = true;
+        try {
+          const payload = buildMonitorPayload(form);
+          const result = isEdit
+            ? await api(`/api/admin/monitors/${monitor.id}`, { method: "PUT", body: payload })
+            : await api("/api/admin/monitors", { method: "POST", body: payload });
+          closeModal();
+          if (!isEdit && result.push_url) {
+            openModal({
+              eyebrow: "Push monitor",
+              title: "Heartbeat URL ready",
+              small: true,
+              body: `<p class="muted" style="font-size:12.5px">Send a GET or POST request to this URL at least every ${esc(fmtDuration(result.interval_seconds || 60))}. The monitor goes down after the interval and grace period without a heartbeat.</p><div class="mono-block" style="margin-top:14px">${esc(result.push_url)}</div>`,
+              footer: `<button class="btn btn-primary" type="button" data-close-dialog>Done</button>`,
+            });
+          } else {
+            toast(isEdit ? "Monitor updated." : "Monitor created.");
+          }
+          if (state.view === "monitors") await loadMonitors(); else await refreshView();
+        } catch (error) {
+          errorBox.textContent = error.message;
+          errorBox.hidden = false;
+          save.disabled = false;
+        }
+      });
+    },
+  });
+}
+
+function buildMonitorPayload(form) {
+  const data = new FormData(form);
+  const value = (name) => data.get(name)?.toString() ?? "";
+  const num = (name) => {
+    const raw = value(name).trim();
+    return raw === "" ? null : Number(raw);
+  };
+  const type = value("type");
+  const payload = {
+    name: value("name"),
+    description: value("description"),
+    type,
+    group_id: Number(value("group_id")) || 0,
+    interval_seconds: Number(value("interval_seconds")) || 60,
+    timeout_seconds: Number(value("timeout_seconds")) || 10,
+    retries: Number(value("retries")) || 0,
+    retry_interval_seconds: Number(value("retry_interval_seconds")) || 30,
+    slow_threshold_ms: Number(value("slow_threshold_ms")) || 0,
+    ssl_warning_days: Number(value("ssl_warning_days")) || 14,
+    active: data.has("active"),
+    notification_ids: data.getAll("notification_ids").map(Number),
+  };
+  if (type === "manual") payload.manual_status = value("manual_status");
+  if (type === "push") payload.push_grace_seconds = Number(value("push_grace_seconds")) || 60;
+  if (type === "tcp") {
+    payload.hostname = value("hostname");
+    payload.port = Number(value("port")) || null;
+  }
+  if (type === "ping") payload.hostname = value("hostname");
+  if (type === "dns") {
+    payload.hostname = value("hostname");
+    payload.dns_record_type = value("dns_record_type");
+    payload.dns_resolver = value("dns_resolver");
+  }
+  if (type === "http" || type === "keyword") {
+    payload.url = value("url");
+    payload.method = value("method");
+    payload.accepted_status_codes = value("accepted_status_codes");
+    payload.follow_redirects = data.has("follow_redirects");
+    payload.ignore_tls = data.has("ignore_tls");
+    payload.headers_json = value("headers_json");
+    payload.body = value("body");
+  }
+  if (type === "keyword") {
+    payload.keyword = value("keyword");
+    payload.keyword_type = value("keyword_type");
+    payload.keyword_case_sensitive = data.has("keyword_case_sensitive");
+  }
+  return payload;
+}
+
+/* ------------------------------------------------------------------ incidents */
+async function loadIncidents() {
+  const data = await api("/api/admin/incidents?limit=200");
+  state.incidents = data.incidents;
+  const view = $("#admin-view");
+  view.innerHTML = renderIncidents(data.incidents);
+  bindIncidents();
+}
+
+function renderIncidents(incidents) {
+  const cards = incidents.map((incident) => `<div class="admin-list-item" data-incident-card="${incident.id}" data-status="${esc(incident.status)}" data-search="${esc((incident.title + " " + (incident.summary || "")).toLowerCase())}">
+    <span class="status-dot status-${incident.status === "resolved" ? "up" : "down"}"></span>
+    <div class="admin-list-copy">
+      <div class="admin-list-title">${esc(incident.title)} ${incident.status === "resolved" ? badge("up", "Resolved") : badge("down", incident.status)} ${incident.severity !== "minor" ? `<span class="badge degraded">${esc(incident.severity)}</span>` : ""}</div>
+      ${incident.summary ? `<div class="admin-list-summary">${esc(incident.summary)}</div>` : ""}
+      <div class="admin-list-meta"><span>${esc(incident.monitors.map((monitor) => monitor.name).join(", ") || "Status page")}</span><span>·</span><span>${esc(fmtDate(incident.started_at))}</span><span>·</span><span>${esc(fmtDuration(incident.duration_seconds))}</span></div>
+    </div>
+    <div class="admin-list-actions">
+      <button class="btn btn-ghost btn-sm" type="button" data-incident-open="${incident.id}">Open</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-incident-delete="${incident.id}" title="Delete">${icon("trash")}</button>
+    </div>
+  </div>`).join("");
+  return `<div class="page-head"><div><h1>Incidents</h1><p>${esc(TITLES.incidents[1])}</p></div><div class="page-actions"><button class="btn btn-ghost btn-sm" type="button" data-refresh>${icon("refresh")} Refresh</button><button class="btn btn-primary btn-sm" type="button" data-new-incident>${icon("plus")} New incident</button></div></div>
+    <div class="toolbar">
+      <div class="filter-tabs"><button class="filter-tab active" type="button" data-incident-filter="all">All</button><button class="filter-tab" type="button" data-incident-filter="active">Active</button><button class="filter-tab" type="button" data-incident-filter="resolved">Resolved</button></div>
+      <label class="search-wrap"><span class="sr-only">Search incidents</span>${icon("search")}<input class="input" id="incident-search" type="search" placeholder="Search incidents…"></label>
+    </div>
+    <div class="admin-list" id="incident-list">${cards || `<div class="empty-panel"><strong>No incidents yet</strong>When a monitor goes down, an incident appears here automatically.</div>`}</div>`;
+}
+
+function bindIncidents() {
+  const apply = () => {
+    const filter = $(".filter-tab.active")?.dataset.incidentFilter || "all";
+    const query = ($("#incident-search")?.value || "").trim().toLowerCase();
+    $$("[data-incident-card]").forEach((card) => {
+      const status = card.dataset.status;
+      const matchStatus = filter === "all" || (filter === "active" ? status !== "resolved" : status === "resolved");
+      const matchQuery = !query || card.dataset.search.includes(query);
+      card.hidden = !(matchStatus && matchQuery);
+    });
+  };
+  $$("[data-incident-filter]").forEach((tab) => tab.addEventListener("click", () => {
+    $$("[data-incident-filter]").forEach((item) => item.classList.toggle("active", item === tab));
+    apply();
+  }));
+  $("#incident-search")?.addEventListener("input", apply);
+  $$("[data-new-incident]").forEach((button) => button.addEventListener("click", openIncidentForm));
+  $$("[data-refresh]").forEach((button) => button.addEventListener("click", refreshView));
+  $$("[data-incident-open]").forEach((button) => button.addEventListener("click", () => openIncidentDetail(button.dataset.incidentOpen)));
+  $$("[data-incident-delete]").forEach((button) => button.addEventListener("click", async () => {
+    if (!(await confirmAction("Delete incident?", "The incident and all of its updates will be removed."))) return;
+    try {
+      await api(`/api/admin/incidents/${button.dataset.incidentDelete}`, { method: "DELETE" });
+      toast("Incident deleted.");
+      await loadIncidents();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }));
+}
+
+async function ensureMonitors() {
+  if (!state.monitors.length) {
+    const data = await api("/api/admin/monitors");
+    state.monitors = data.monitors;
+    state.groups = data.groups;
+  }
+}
+
+async function openIncidentForm() {
+  await ensureMonitors();
+  openModal({
+    eyebrow: "Incident",
+    title: "New incident",
+    body: `<form class="modal-form" id="incident-form">
+      <div class="form-grid">
+        <div class="field span-2"><label for="incident-title">Title</label><input class="input" id="incident-title" name="title" placeholder="Elevated error rates on the API" required></div>
+        <div class="field"><label for="incident-severity">Severity</label><select class="select" id="incident-severity" name="severity"><option value="minor">Minor</option><option value="major">Major</option><option value="critical">Critical</option></select></div>
+        <div class="field"><label for="incident-status">Status</label><select class="select" id="incident-status" name="status"><option value="investigating">Investigating</option><option value="identified">Identified</option><option value="monitoring">Monitoring</option></select></div>
+        <div class="field span-2"><label for="incident-summary">Summary</label><textarea class="textarea" id="incident-summary" name="summary" placeholder="What happened and what is affected?"></textarea></div>
+        <div class="field span-2"><label>Affected services</label><div class="check-grid">${state.monitors.map((monitor) => `<label class="check-card"><input type="checkbox" name="monitor_ids" value="${monitor.id}"><span>${esc(monitor.name)}<small>${esc(TYPE_LABELS[monitor.type] || monitor.type)}</small></span></label>`).join("") || `<p class="field-hint">No monitors yet.</p>`}</div></div>
+        <div class="field span-2"><label for="incident-message">Initial update</label><textarea class="textarea" id="incident-message" name="message" placeholder="We are investigating…"></textarea></div>
+      </div>
+      <div class="form-error" id="modal-form-error" hidden></div>
+    </form>`,
+    footer: `<button class="btn btn-ghost" type="button" data-close-dialog>Cancel</button><button class="btn btn-primary" type="submit" form="incident-form" id="incident-save">Create incident</button>`,
+    onOpen() {
+      $("#incident-form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const data = new FormData(form);
+        const save = $("#incident-save");
+        save.disabled = true;
+        try {
+          await api("/api/admin/incidents", {
+            method: "POST",
+            body: {
+              title: data.get("title"),
+              summary: data.get("summary"),
+              severity: data.get("severity"),
+              status: data.get("status"),
+              monitor_ids: data.getAll("monitor_ids").map(Number),
+              message: data.get("message"),
+            },
+          });
+          closeModal();
+          toast("Incident created.");
+          await loadIncidents();
+        } catch (error) {
+          const box = $("#modal-form-error");
+          box.textContent = error.message;
+          box.hidden = false;
+          save.disabled = false;
+        }
+      });
+    },
+  });
+}
+
+async function openIncidentDetail(id) {
+  openModal({ eyebrow: "Incident", title: "Loading…", body: loading(), small: false });
+  try {
+    const incident = await api(`/api/admin/incidents/${id}`);
+    const updates = incident.updates.slice().reverse().map((update) => `<div class="incident-update">
+      <div class="update-head"><span class="update-status">${esc(update.status)}</span><span class="update-time">${esc(fmtDate(update.created_at))}</span></div>
+      <p>${esc(update.message)}</p>
+    </div>`).join("");
+    const body = `
+      <div class="detail-head">
+        <div><span class="eyebrow">${incident.auto ? "Automated incident" : "Incident"}</span><h2 class="detail-title" style="font-size:19px">${esc(incident.title)}</h2><p class="detail-subtitle">${esc(fmtDate(incident.started_at))} · ${esc(fmtDuration(incident.duration_seconds))}</p></div>
+        <div>${incident.status === "resolved" ? badge("up", "Resolved") : badge("down", incident.status)} <span class="badge ${incident.severity === "minor" ? "" : "degraded"}">${esc(incident.severity)}</span></div>
+      </div>
+      ${incident.summary ? `<p class="muted" style="white-space:pre-line;font-size:12.5px;margin-top:16px">${esc(incident.summary)}</p>` : ""}
+      <div class="detail-section"><h4>Affected services</h4><div class="muted-box">${incident.monitors.map((monitor) => `<span class="badge" style="margin:2px 4px 2px 0">${esc(monitor.name)}</span>`).join("") || "Status page wide"}</div></div>
+      <div class="detail-section"><h4>Updates</h4><div class="incident-updates" id="incident-updates">${updates || `<p class="muted">No updates yet.</p>`}</div></div>
+      ${incident.status !== "resolved" ? `<form class="modal-form" id="incident-update-form" style="margin-top:18px;padding-top:16px;border-top:1px solid var(--border)">
+        <div class="form-grid">
+          <div class="field"><label for="update-status">New status</label><select class="select" id="update-status" name="status"><option value="investigating">Investigating</option><option value="identified">Identified</option><option value="monitoring">Monitoring</option><option value="resolved">Resolved</option></select></div>
+          <div class="field span-2"><label for="update-message">Update message</label><textarea class="textarea" id="update-message" name="message" placeholder="What changed?" required></textarea></div>
+        </div>
+        <div class="form-error" id="modal-form-error" hidden></div>
+        <div style="display:flex;justify-content:flex-end;margin-top:8px"><button class="btn btn-primary btn-sm" type="submit" id="update-save">Post update</button></div>
+      </form>` : ""}`;
+    openModal({
+      eyebrow: "Incident detail",
+      title: incident.title,
+      body,
+      footer: `${incident.status !== "resolved" ? `<button class="btn btn-ghost" type="button" id="resolve-incident">Resolve now</button>` : ""}<button class="btn btn-ghost" type="button" data-close-dialog>Close</button>`,
+    });
+    $("#incident-update-form")?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      try {
+        await api(`/api/admin/incidents/${id}/updates`, { method: "POST", body: { status: data.get("status"), message: data.get("message") } });
+        toast("Incident updated.");
+        await openIncidentDetail(id);
+        await loadIncidents();
+      } catch (error) {
+        const box = $("#modal-form-error");
+        box.textContent = error.message;
+        box.hidden = false;
+      }
+    });
+    $("#resolve-incident")?.addEventListener("click", async () => {
+      try {
+        await api(`/api/admin/incidents/${id}/updates`, { method: "POST", body: { status: "resolved", message: "This incident has been resolved." } });
+        toast("Incident resolved.");
+        closeModal();
+        await loadIncidents();
+        await refreshView();
+      } catch (error) {
+        toast(error.message, "error");
+      }
+    });
+  } catch (error) {
+    openModal({ eyebrow: "Incident", title: "Error", body: `<div class="form-error">${esc(error.message)}</div>`, footer: `<button class="btn btn-ghost" type="button" data-close-dialog>Close</button>` });
+  }
+}
+
+/* ------------------------------------------------------------------ maintenance */
+async function loadMaintenance() {
+  const data = await api("/api/admin/maintenance");
+  state.maintenance = data.maintenance;
+  state.monitors = data.monitors || state.monitors;
+  const view = $("#admin-view");
+  view.innerHTML = renderMaintenance(data.maintenance);
+  bindMaintenance();
+}
+
+function renderMaintenance(items) {
+  const cards = items.map((item) => `<div class="admin-list-item" data-maintenance-card="${item.id}">
+    <span class="status-dot status-${item.effective_status === "completed" ? "up" : item.effective_status === "in_progress" ? "maintenance" : "pending"}"></span>
+    <div class="admin-list-copy">
+      <div class="admin-list-title">${esc(item.title)} ${item.effective_status === "completed" ? badge("up", "Completed") : item.effective_status === "in_progress" ? badge("maintenance", "In progress") : badge("pending", "Scheduled")}</div>
+      ${item.summary ? `<div class="admin-list-summary">${esc(item.summary)}</div>` : ""}
+      <div class="admin-list-meta"><span>${esc(fmtDate(item.start_at))}</span><span>→</span><span>${esc(fmtDate(item.end_at))}</span><span>·</span><span>${item.affects_all ? "All services" : `${item.monitors.length} service${item.monitors.length === 1 ? "" : "s"}`}</span></div>
+    </div>
+    <div class="admin-list-actions">
+      <button class="btn btn-ghost btn-sm" type="button" data-maintenance-open="${item.id}">Open</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-maintenance-delete="${item.id}" title="Delete">${icon("trash")}</button>
+    </div>
+  </div>`).join("");
+  return `<div class="page-head"><div><h1>Maintenance</h1><p>${esc(TITLES.maintenance[1])}</p></div><div class="page-actions"><button class="btn btn-ghost btn-sm" type="button" data-refresh>${icon("refresh")} Refresh</button><button class="btn btn-primary btn-sm" type="button" data-new-maintenance>${icon("plus")} Schedule window</button></div></div>
+    <div class="admin-list">${cards || `<div class="empty-panel"><strong>No maintenance scheduled</strong>Plan a window to suppress alerts and show it on your status page.</div>`}</div>`;
+}
+
+function bindMaintenance() {
+  $$("[data-new-maintenance]").forEach((button) => button.addEventListener("click", openMaintenanceForm));
+  $$("[data-refresh]").forEach((button) => button.addEventListener("click", refreshView));
+  $$("[data-maintenance-open]").forEach((button) => button.addEventListener("click", () => openMaintenanceDetail(button.dataset.maintenanceOpen)));
+  $$("[data-maintenance-delete]").forEach((button) => button.addEventListener("click", async () => {
+    if (!(await confirmAction("Delete maintenance window?", "This cannot be undone."))) return;
+    try {
+      await api(`/api/admin/maintenance/${button.dataset.maintenanceDelete}`, { method: "DELETE" });
+      toast("Maintenance window deleted.");
+      await loadMaintenance();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }));
+}
+
+async function openMaintenanceForm(item = null) {
+  await ensureMonitors();
+  const selected = new Set((item?.monitors || []).map((monitor) => monitor.id));
+  openModal({
+    eyebrow: item ? "Edit maintenance" : "Maintenance",
+    title: item ? item.title : "Schedule maintenance",
+    body: `<form class="modal-form" id="maintenance-form">
+      <div class="form-grid">
+        <div class="field span-2"><label for="maintenance-title">Title</label><input class="input" id="maintenance-title" name="title" value="${esc(item?.title || "")}" placeholder="Scheduled network maintenance" required></div>
+        <div class="field span-2"><label for="maintenance-summary">Summary</label><textarea class="textarea" id="maintenance-summary" name="summary" placeholder="What is happening and why?">${esc(item?.summary || "")}</textarea></div>
+        <div class="field"><label for="maintenance-start">Start</label><input class="input" id="maintenance-start" name="start_at" type="datetime-local" value="${toLocalInput(item?.start_at)}" required></div>
+        <div class="field"><label for="maintenance-end">End</label><input class="input" id="maintenance-end" name="end_at" type="datetime-local" value="${toLocalInput(item?.end_at)}" required></div>
+        <div class="field span-2"><label>Affected services</label>
+          <label class="check-card" style="margin-bottom:8px"><input type="checkbox" id="maintenance-all" name="affects_all" ${item?.affects_all ? "checked" : ""}><span>All services<small>Apply this window to every monitor.</small></span></label>
+          <div class="check-grid" id="maintenance-monitors">${state.monitors.map((monitor) => `<label class="check-card"><input type="checkbox" name="monitor_ids" value="${monitor.id}" ${selected.has(monitor.id) ? "checked" : ""}><span>${esc(monitor.name)}<small>${esc(TYPE_LABELS[monitor.type] || monitor.type)}</small></span></label>`).join("")}</div>
+        </div>
+      </div>
+      <div class="form-error" id="modal-form-error" hidden></div>
+    </form>`,
+    footer: `<button class="btn btn-ghost" type="button" data-close-dialog>Cancel</button><button class="btn btn-primary" type="submit" form="maintenance-form" id="maintenance-save">${item ? "Save changes" : "Schedule window"}</button>`,
+    onOpen() {
+      const form = $("#maintenance-form");
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const data = new FormData(form);
+        const save = $("#maintenance-save");
+        save.disabled = true;
+        try {
+          const payload = {
+            title: data.get("title"),
+            summary: data.get("summary"),
+            start_at: new Date(data.get("start_at")).toISOString(),
+            end_at: new Date(data.get("end_at")).toISOString(),
+            affects_all: data.has("affects_all"),
+            monitor_ids: data.getAll("monitor_ids").map(Number),
+          };
+          if (item) await api(`/api/admin/maintenance/${item.id}`, { method: "PUT", body: payload });
+          else await api("/api/admin/maintenance", { method: "POST", body: payload });
+          closeModal();
+          toast(item ? "Maintenance updated." : "Maintenance window scheduled.");
+          await loadMaintenance();
+        } catch (error) {
+          const box = $("#modal-form-error");
+          box.textContent = error.message;
+          box.hidden = false;
+          save.disabled = false;
+        }
+      });
+    },
+  });
+}
+
+async function openMaintenanceDetail(id) {
+  openModal({ eyebrow: "Maintenance", title: "Loading…", body: loading() });
+  try {
+    const item = await api(`/api/admin/maintenance/${id}`);
+    const updates = item.updates.slice().reverse().map((update) => `<div class="incident-update">
+      <div class="update-head"><span class="update-status">${esc(update.status)}</span><span class="update-time">${esc(fmtDate(update.created_at))}</span></div>
+      <p>${esc(update.message)}</p>
+    </div>`).join("");
+    openModal({
+      eyebrow: "Maintenance window",
+      title: item.title,
+      body: `<div class="detail-head"><div><span class="eyebrow">${esc(item.effective_status)}</span><h2 class="detail-title" style="font-size:19px">${esc(item.title)}</h2><p class="detail-subtitle">${esc(fmtDate(item.start_at))} → ${esc(fmtDate(item.end_at))}</p></div>${item.effective_status === "completed" ? badge("up", "Completed") : item.effective_status === "in_progress" ? badge("maintenance", "In progress") : badge("pending", "Scheduled")}</div>
+        ${item.summary ? `<p class="muted" style="white-space:pre-line;font-size:12.5px;margin-top:16px">${esc(item.summary)}</p>` : ""}
+        <div class="detail-section"><h4>Affected services</h4><div class="muted-box">${item.affects_all ? "All services" : item.monitors.map((monitor) => `<span class="badge" style="margin:2px 4px 2px 0">${esc(monitor.name)}</span>`).join("") || "No services selected"}</div></div>
+        <div class="detail-section"><h4>Updates</h4><div class="incident-updates">${updates || `<p class="muted">No updates yet.</p>`}</div></div>
+        ${item.status !== "completed" ? `<form class="modal-form" id="maintenance-update-form" style="margin-top:18px;padding-top:16px;border-top:1px solid var(--border)">
+          <div class="form-grid"><div class="field"><label for="maintenance-update-status">Status</label><select class="select" id="maintenance-update-status" name="status"><option value="in_progress">In progress</option><option value="scheduled">Scheduled</option><option value="completed">Completed</option></select></div><div class="field span-2"><label for="maintenance-update-message">Message</label><textarea class="textarea" id="maintenance-update-message" name="message" required placeholder="Post a maintenance update…"></textarea></div></div>
+          <div class="form-error" id="modal-form-error" hidden></div>
+          <div style="display:flex;justify-content:flex-end"><button class="btn btn-primary btn-sm" type="submit">Post update</button></div>
+        </form>` : ""}`,
+      footer: `<button class="btn btn-ghost" type="button" id="maintenance-edit">Edit window</button><button class="btn btn-ghost" type="button" data-close-dialog>Close</button>`,
+    });
+    $("#maintenance-edit")?.addEventListener("click", () => openMaintenanceForm(item));
+    $("#maintenance-update-form")?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      try {
+        await api(`/api/admin/maintenance/${id}/updates`, { method: "POST", body: { status: data.get("status"), message: data.get("message") } });
+        toast("Maintenance updated.");
+        await openMaintenanceDetail(id);
+        await loadMaintenance();
+      } catch (error) {
+        const box = $("#modal-form-error");
+        box.textContent = error.message;
+        box.hidden = false;
+      }
+    });
+  } catch (error) {
+    openModal({ eyebrow: "Maintenance", title: "Error", body: `<div class="form-error">${esc(error.message)}</div>`, footer: `<button class="btn btn-ghost" type="button" data-close-dialog>Close</button>` });
+  }
+}
+
+/* ------------------------------------------------------------------ notifications */
+async function loadNotifications() {
+  const data = await api("/api/admin/notifications");
+  state.notifications = data.notifications;
+  state.monitors = data.monitors;
+  const view = $("#admin-view");
+  view.innerHTML = renderNotifications(data.notifications);
+  bindNotifications();
+}
+
+function renderNotifications(notifications) {
+  const cards = notifications.map((notification) => `<div class="notification-card">
+    <span class="notification-icon">${icon("send")}</span>
+    <div class="notification-copy">
+      <strong>${esc(notification.name)} ${notification.active ? badge("up", "Active") : badge("pending", "Paused")}</strong>
+      <p>${esc(NOTIFICATION_LABELS[notification.type] || notification.type)} · ${notification.monitors.length ? notification.monitors.map((monitor) => monitor.name).join(", ") : "All monitors"}</p>
+      <div class="notification-events">${notification.events.map((event) => `<span class="badge">${esc(EVENT_LABELS[event] || event)}</span>`).join("")}</div>
+      ${notification.last_error ? `<p style="color:var(--down)">Last error: ${esc(notification.last_error)}</p>` : notification.last_sent_at ? `<p>Last sent ${esc(fmtAgo(notification.last_sent_at))}</p>` : ""}
+    </div>
+    <div class="notification-actions">
+      <button class="btn btn-ghost btn-sm" type="button" data-notification-test="${notification.id}">Test</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-notification-edit="${notification.id}">${icon("edit")}</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-notification-delete="${notification.id}">${icon("trash")}</button>
+    </div>
+  </div>`).join("");
+  return `<div class="page-head"><div><h1>Notifications</h1><p>${esc(TITLES.notifications[1])}</p></div><div class="page-actions"><button class="btn btn-ghost btn-sm" type="button" data-refresh>${icon("refresh")} Refresh</button><button class="btn btn-primary btn-sm" type="button" data-new-notification>${icon("plus")} Add integration</button></div></div>
+    <div class="admin-list">${cards || `<div class="empty-panel"><strong>No notifications configured</strong>Add Discord, Slack, Telegram, ntfy, email or a webhook.</div>`}</div>`;
+}
+
+function bindNotifications() {
+  $$("[data-new-notification]").forEach((button) => button.addEventListener("click", () => openNotificationForm(null)));
+  $$("[data-refresh]").forEach((button) => button.addEventListener("click", refreshView));
+  $$("[data-notification-edit]").forEach((button) => button.addEventListener("click", () => {
+    const item = state.notifications.find((notification) => String(notification.id) === button.dataset.notificationEdit);
+    if (item) openNotificationForm(item);
+  }));
+  $$("[data-notification-test]").forEach((button) => button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      const result = await api(`/api/admin/notifications/${button.dataset.notificationTest}/test`, { method: "POST" });
+      toast(result.message || "Test notification sent.");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  }));
+  $$("[data-notification-delete]").forEach((button) => button.addEventListener("click", async () => {
+    if (!(await confirmAction("Delete integration?", "It will stop receiving Pulse alerts."))) return;
+    try {
+      await api(`/api/admin/notifications/${button.dataset.notificationDelete}`, { method: "DELETE" });
+      toast("Integration deleted.");
+      await loadNotifications();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }));
+}
+
+function configValue(config, key) {
+  return esc(config?.[key] ?? "");
+}
+
+function notificationForm(item) {
+  const config = item?.config || {};
+  const type = item?.type || "webhook";
+  const events = item?.events || ["down", "up", "degraded", "incident", "maintenance"];
+  const selectedMonitors = (item?.monitors || []).map((monitor) => monitor.id);
+  return `<form class="modal-form" id="notification-form">
+    <div class="form-grid">
+      <div class="field"><label for="notification-name">Name</label><input class="input" id="notification-name" name="name" value="${esc(item?.name || "")}" placeholder="Ops Discord" required></div>
+      <div class="field"><label for="notification-type">Type</label><select class="select" id="notification-type" name="type">${Object.entries(NOTIFICATION_LABELS).map(([value, label]) => `<option value="${value}" ${type === value ? "selected" : ""}>${label}</option>`).join("")}</select></div>
+    </div>
+    <div data-provider="webhook"><div class="field"><label for="webhook-url">Webhook URL</label><input class="input" id="webhook-url" name="config_url" value="${configValue(config, "url")}" placeholder="https://example.com/hooks/pulse"></div></div>
+    <div data-provider="discord"><div class="field"><label for="discord-url">Discord webhook URL</label><input class="input" id="discord-url" name="config_url" value="${configValue(config, "url")}" placeholder="https://discord.com/api/webhooks/…"></div></div>
+    <div data-provider="slack"><div class="field"><label for="slack-url">Slack webhook URL</label><input class="input" id="slack-url" name="config_url" value="${configValue(config, "url")}" placeholder="https://hooks.slack.com/services/…"></div></div>
+    <div data-provider="telegram"><div class="form-grid"><div class="field"><label for="telegram-token">Bot token</label><input class="input secret-input" id="telegram-token" name="config_bot_token" value="${configValue(config, "bot_token")}"></div><div class="field"><label for="telegram-chat">Chat ID</label><input class="input" id="telegram-chat" name="config_chat_id" value="${configValue(config, "chat_id")}" placeholder="-100123456789"></div></div></div>
+    <div data-provider="ntfy"><div class="form-grid"><div class="field"><label for="ntfy-url">Server</label><input class="input" id="ntfy-url" name="config_url" value="${configValue(config, "url") || "https://ntfy.sh"}"></div><div class="field"><label for="ntfy-topic">Topic</label><input class="input" id="ntfy-topic" name="config_topic" value="${configValue(config, "topic")}"></div><div class="field span-2"><label for="ntfy-token">Access token (optional)</label><input class="input secret-input" id="ntfy-token" name="config_token" value="${configValue(config, "token")}"></div></div></div>
+    <div data-provider="smtp"><div class="form-grid"><div class="field"><label for="smtp-host">SMTP host</label><input class="input" id="smtp-host" name="config_host" value="${configValue(config, "host")}"></div><div class="field"><label for="smtp-port">Port</label><input class="input" id="smtp-port" name="config_port" type="number" value="${configValue(config, "port") || 587}"></div><div class="field"><label for="smtp-username">Username</label><input class="input" id="smtp-username" name="config_username" value="${configValue(config, "username")}"></div><div class="field"><label for="smtp-password">Password</label><input class="input secret-input" id="smtp-password" name="config_password" type="password" value="${configValue(config, "password")}"></div><div class="field"><label for="smtp-from">From address</label><input class="input" id="smtp-from" name="config_from" value="${configValue(config, "from")}" placeholder="status@example.com"></div><div class="field"><label for="smtp-to">Recipients</label><input class="input" id="smtp-to" name="config_to" value="${configValue(config, "to")}" placeholder="ops@example.com, oncall@example.com"></div><label class="check-card span-2"><input type="checkbox" name="config_tls" ${config.tls !== false ? "checked" : ""}><span>Use STARTTLS<small>Recommended for port 587.</small></span></label><label class="check-card span-2"><input type="checkbox" name="include_subscribers" ${item?.include_subscribers ? "checked" : ""}><span>Also email status page subscribers<small>They receive incident and maintenance updates.</small></span></label></div></div>
+    <div class="modal-section"><h3>Trigger on</h3><div class="check-grid">${Object.entries(EVENT_LABELS).map(([value, label]) => `<label class="check-card"><input type="checkbox" name="events" value="${value}" ${events.includes(value) ? "checked" : ""}><span>${esc(label)}</span></label>`).join("")}</div></div>
+    <div class="modal-section"><h3>Monitors</h3><div class="check-grid">${state.monitors.map((monitor) => `<label class="check-card"><input type="checkbox" name="monitor_ids" value="${monitor.id}" ${selectedMonitors.includes(monitor.id) ? "checked" : ""}><span>${esc(monitor.name)}<small>${esc(TYPE_LABELS[monitor.type] || monitor.type)}</small></span></label>`).join("")}</div><p class="field-hint" style="margin-top:6px">Leave all unchecked to receive every monitor.</p></div>
+    <label class="check-card" style="margin-top:12px"><input type="checkbox" name="active" ${item?.active !== false ? "checked" : ""}><span>Integration is active</span></label>
+    <div class="form-error" id="modal-form-error" hidden></div>
+  </form>`;
+}
+
+function openNotificationForm(item) {
+  const isEdit = Boolean(item);
+  openModal({
+    eyebrow: isEdit ? "Edit integration" : "New integration",
+    title: isEdit ? item.name : "Add notification",
+    body: notificationForm(item),
+    footer: `<button class="btn btn-ghost" type="button" data-close-dialog>Cancel</button><button class="btn btn-primary" type="submit" form="notification-form" id="notification-save">${isEdit ? "Save changes" : "Create integration"}</button>`,
+    onOpen() {
+      const form = $("#notification-form");
+      const type = $("#notification-type");
+      const applyProvider = () => {
+        $$("[data-provider]").forEach((section) => {
+          section.hidden = section.dataset.provider !== type.value;
+        });
+      };
+      type.addEventListener("change", applyProvider);
+      applyProvider();
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const data = new FormData(form);
+        const save = $("#notification-save");
+        save.disabled = true;
+        try {
+          const config = {};
+          const put = (key, value) => {
+            if (value !== null && value !== undefined && String(value).trim() !== "") config[key] = value;
+          };
+          put("url", data.get("config_url"));
+          put("bot_token", data.get("config_bot_token"));
+          put("chat_id", data.get("config_chat_id"));
+          put("topic", data.get("config_topic"));
+          put("token", data.get("config_token"));
+          put("host", data.get("config_host"));
+          put("port", Number(data.get("config_port")) || undefined);
+          put("username", data.get("config_username"));
+          put("password", data.get("config_password"));
+          put("from", data.get("config_from"));
+          put("to", data.get("config_to"));
+          if (type.value === "smtp") config.tls = data.has("config_tls");
+          const payload = {
+            name: data.get("name"),
+            type: type.value,
+            config,
+            events: data.getAll("events"),
+            active: data.has("active"),
+            include_subscribers: data.has("include_subscribers"),
+            monitor_ids: data.getAll("monitor_ids").map(Number),
+          };
+          if (isEdit) await api(`/api/admin/notifications/${item.id}`, { method: "PUT", body: payload });
+          else await api("/api/admin/notifications", { method: "POST", body: payload });
+          closeModal();
+          toast(isEdit ? "Integration updated." : "Integration created.");
+          await loadNotifications();
+        } catch (error) {
+          const box = $("#modal-form-error");
+          box.textContent = error.message;
+          box.hidden = false;
+          save.disabled = false;
+        }
+      });
+    },
+  });
+}
+
+/* ------------------------------------------------------------------ status page */
+async function loadStatusPage() {
+  const data = await api("/api/admin/status-page");
+  state.statusPage = data.status_page;
+  state.groups = data.groups;
+  const view = $("#admin-view");
+  view.innerHTML = renderStatusPage();
+  bindStatusPage();
+}
+
+function renderStatusPage() {
+  const page = state.statusPage;
+  return `<div class="page-head"><div><h1>Status page</h1><p>${esc(TITLES["status-page"][1])}</p></div><div class="page-actions"><a class="btn btn-ghost btn-sm" href="/" target="_blank" rel="noopener">${icon("external")} Open page</a></div></div>
+    <div class="panel form-card"><div class="panel-head"><div><h2>Brand & content</h2><p>Everything visitors see when they open your page.</p></div></div><div class="panel-body">
+      <form id="status-page-form" class="modal-form">
+        <div class="form-grid">
+          <div class="field"><label for="page-title">Title</label><input class="input" id="page-title" name="title" value="${esc(page.title)}" required></div>
+          <div class="field"><label for="page-accent">Accent colour</label><div style="display:flex;gap:8px"><input type="color" id="page-accent-picker" value="${esc(page.accent)}" style="width:42px;height:40px;border:1px solid var(--border);border-radius:9px;background:var(--card);padding:3px"><input class="input" id="page-accent" name="accent" value="${esc(page.accent)}" pattern="#[0-9a-fA-F]{6}"></div></div>
+          <div class="field span-2"><label for="page-description">Description</label><input class="input" id="page-description" name="description" value="${esc(page.description)}"></div>
+          <div class="field span-2"><label for="page-logo">Logo URL (optional)</label><input class="input" id="page-logo" name="logo_url" value="${esc(page.logo_url)}" placeholder="https://example.com/logo.svg"><span class="field-hint">Leave blank to use the Pulse mark.</span></div>
+          <div class="field"><label for="page-theme">Default theme</label><select class="select" id="page-theme" name="theme">${["system", "light", "dark"].map((value) => `<option value="${value}" ${page.theme === value ? "selected" : ""}>${value[0].toUpperCase() + value.slice(1)}</option>`).join("")}</select></div>
+          <div class="field span-2"><label for="page-footer">Footer text</label><input class="input" id="page-footer" name="footer_text" value="${esc(page.footer_text)}" placeholder="Copyright © 2026 Acme"></div>
+        </div>
+        <div class="modal-section"><h3>Visibility</h3>
+          ${toggle("show_hero", "Hero headline", "Show the large status headline and orbit.", page.show_hero)}
+          ${toggle("show_uptime_bars", "90-day uptime bars", "Show daily uptime history on each service.", page.show_uptime_bars)}
+          ${toggle("show_response_time", "Response times", "Show the last response time next to uptime.", page.show_response_time)}
+          ${toggle("show_history", "Recent history", "Show the incident timeline below services.", page.show_history)}
+          ${toggle("show_subscribe", "Email subscriptions", "Allow visitors to subscribe to updates.", page.show_subscribe)}
+          ${toggle("show_powered_by", "Powered by Pulse", "Show a small attribution in the footer.", page.show_powered_by)}
+        </div>
+        <div class="modal-section"><h3>Footer links</h3>
+          <div id="footer-links" class="admin-list"></div>
+          <button class="btn btn-ghost btn-sm" type="button" id="add-footer-link" style="margin-top:8px">${icon("plus")} Add link</button>
+        </div>
+        <div class="form-error" id="page-form-error" hidden></div>
+        <div class="form-actions"><button class="btn btn-primary" type="submit" id="page-save">Save status page</button></div>
+      </form>
+    </div></div>
+
+    <div class="panel form-card" style="margin-top:14px"><div class="panel-head"><div><h2>Service groups</h2><p>Group monitors into logical sections. Empty groups are hidden.</p></div><button class="btn btn-ghost btn-sm" type="button" id="add-group">${icon("plus")} Add group</button></div><div class="panel-body"><div id="groups-editor" class="admin-list"></div></div></div>`;
+}
+
+function toggle(name, title, description, checked) {
+  return `<label class="toggle-row"><span class="toggle-copy"><strong>${esc(title)}</strong><span>${esc(description)}</span></span><span class="switch"><input type="checkbox" name="${name}" ${checked ? "checked" : ""}><span class="switch-track"></span></span></label>`;
+}
+
+function bindStatusPage() {
+  const form = $("#status-page-form");
+  renderFooterLinks();
+  renderGroupsEditor();
+  $("#page-accent-picker")?.addEventListener("input", (event) => {
+    $("#page-accent").value = event.target.value;
+  });
+  $("#page-accent")?.addEventListener("input", (event) => {
+    if (/^#[0-9a-fA-F]{6}$/.test(event.target.value)) $("#page-accent-picker").value = event.target.value;
+  });
+  $("#add-footer-link")?.addEventListener("click", () => {
+    state.statusPage.footer_links.push({ label: "", url: "" });
+    renderFooterLinks();
+  });
+  $("#add-group")?.addEventListener("click", openGroupForm);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const save = $("#page-save");
+    save.disabled = true;
+    try {
+      const payload = {
+        title: data.get("title"),
+        description: data.get("description"),
+        logo_url: data.get("logo_url"),
+        accent: data.get("accent"),
+        theme: data.get("theme"),
+        footer_text: data.get("footer_text"),
+        show_hero: data.has("show_hero"),
+        show_uptime_bars: data.has("show_uptime_bars"),
+        show_response_time: data.has("show_response_time"),
+        show_history: data.has("show_history"),
+        show_subscribe: data.has("show_subscribe"),
+        show_powered_by: data.has("show_powered_by"),
+        footer_links: $$("[data-footer-link]").map((row) => ({ label: $("[data-link-label]", row).value.trim(), url: $("[data-link-url]", row).value.trim() })).filter((link) => link.label && link.url),
+      };
+      const result = await api("/api/admin/status-page", { method: "PUT", body: payload });
+      state.statusPage = result.status_page;
+      toast("Status page saved.");
+      save.disabled = false;
+    } catch (error) {
+      const box = $("#page-form-error");
+      box.textContent = error.message;
+      box.hidden = false;
+      save.disabled = false;
+    }
+  });
+}
+
+function renderFooterLinks() {
+  const root = $("#footer-links");
+  if (!root) return;
+  root.innerHTML = (state.statusPage.footer_links || []).map((link, index) => `<div class="group-editor-row" data-footer-link="${index}"><input class="input" data-link-label value="${esc(link.label)}" placeholder="Label"><input class="input" data-link-url value="${esc(link.url)}" placeholder="https://example.com"><button class="icon-button" type="button" data-remove-footer-link="${index}" aria-label="Remove link">${icon("trash")}</button></div>`).join("") || `<p class="field-hint">No footer links. Add one for your website, panel or support.</p>`;
+  $$("[data-remove-footer-link]").forEach((button) => button.addEventListener("click", () => {
+    state.statusPage.footer_links.splice(Number(button.dataset.removeFooterLink), 1);
+    renderFooterLinks();
+  }));
+}
+
+function renderGroupsEditor() {
+  const root = $("#groups-editor");
+  if (!root) return;
+  root.innerHTML = state.groups.map((group) => `<div class="group-editor-row" data-group-row="${group.id}">
+    <input class="input" data-group-name value="${esc(group.name)}" placeholder="Group name">
+    <input class="input" data-group-description value="${esc(group.description || "")}" placeholder="Optional description">
+    <button class="btn btn-ghost btn-sm" type="button" data-group-save="${group.id}">Save</button>
+    <button class="icon-button" type="button" data-group-delete="${group.id}" aria-label="Delete group">${icon("trash")}</button>
+  </div>`).join("") || `<p class="field-hint">No groups yet. Add a group to organise the page.</p>`;
+  $$("[data-group-save]").forEach((button) => button.addEventListener("click", async () => {
+    const row = button.closest("[data-group-row]");
+    try {
+      await api(`/api/admin/groups/${button.dataset.groupSave}`, {
+        method: "PUT",
+        body: {
+          name: $("[data-group-name]", row).value,
+          description: $("[data-group-description]", row).value,
+        },
+      });
+      toast("Group saved.");
+      await loadStatusPage();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }));
+  $$("[data-group-delete]").forEach((button) => button.addEventListener("click", async () => {
+    const group = state.groups.find((item) => String(item.id) === button.dataset.groupDelete);
+    if (!group) return;
+    if (!(await confirmAction("Delete group?", `${group.name} will be removed. Its monitors become ungrouped.`))) return;
+    try {
+      await api(`/api/admin/groups/${group.id}`, { method: "DELETE" });
+      toast("Group deleted.");
+      await loadStatusPage();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }));
+}
+
+function openGroupForm() {
+  openModal({
+    eyebrow: "Status page",
+    title: "Add service group",
+    small: true,
+    body: `<form class="modal-form" id="group-form"><div class="field"><label for="group-name">Name</label><input class="input" id="group-name" name="name" required placeholder="Core services"></div><div class="field"><label for="group-description">Description (optional)</label><input class="input" id="group-description" name="description" placeholder="Customer-facing services"></div><div class="form-error" id="modal-form-error" hidden></div></form>`,
+    footer: `<button class="btn btn-ghost" type="button" data-close-dialog>Cancel</button><button class="btn btn-primary" type="submit" form="group-form">Add group</button>`,
+    onOpen() {
+      $("#group-form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        try {
+          await api("/api/admin/groups", { method: "POST", body: { name: data.get("name"), description: data.get("description") } });
+          closeModal();
+          toast("Group created.");
+          await loadStatusPage();
+        } catch (error) {
+          const box = $("#modal-form-error");
+          box.textContent = error.message;
+          box.hidden = false;
+        }
+      });
+    },
+  });
+}
+
+/* ------------------------------------------------------------------ settings */
+async function loadSettings() {
+  const data = await api("/api/admin/settings");
+  state.settings = data.app_settings;
+  state.subscribers = data.subscribers;
+  const view = $("#admin-view");
+  view.innerHTML = renderSettings(data);
+  bindSettings();
+}
+
+function renderSettings(data) {
+  const settings = data.app_settings;
+  const subscribers = data.subscribers || [];
+  return `<div class="page-head"><div><h1>Settings</h1><p>${esc(TITLES.settings[1])}</p></div></div>
+    <div class="panel form-card"><div class="panel-head"><div><h2>Account</h2><p>Your administrator login.</p></div></div><div class="panel-body">
+      <form id="account-form" class="modal-form">
+        <div class="form-grid"><div class="field"><label for="account-username">Username</label><input class="input" id="account-username" name="username" value="${esc(state.user.username)}" required></div></div>
+        <div class="form-section"><h3>Change password</h3><div class="form-grid">
+          <div class="field"><label for="account-current">Current password</label><input class="input" id="account-current" name="current_password" type="password" autocomplete="current-password"></div>
+          <div class="field"><label for="account-new">New password</label><input class="input" id="account-new" name="new_password" type="password" autocomplete="new-password" minlength="8"></div>
+          <div class="field span-2"><label for="account-confirm">Confirm new password</label><input class="input" id="account-confirm" name="new_password_confirm" type="password" autocomplete="new-password" minlength="8"></div>
+        </div></div>
+        <div class="form-error" id="account-error" hidden></div>
+        <div class="form-actions"><button class="btn btn-primary" type="submit" id="account-save">Save account</button></div>
+      </form>
+    </div></div>
+
+    <div class="panel form-card" style="margin-top:14px"><div class="panel-head"><div><h2>Application</h2><p>Public URL, retention and timezone.</p></div></div><div class="panel-body">
+      <form id="app-settings-form" class="modal-form">
+        <div class="form-grid">
+          <div class="field span-2"><label for="app-base-url">Public status page URL</label><input class="input" id="app-base-url" name="base_url" value="${esc(settings.base_url)}" placeholder="https://status.example.com"><span class="field-hint">Used in notification links and feeds. Leave blank to use the request host.</span></div>
+          <div class="field"><label for="app-retention">Raw check retention (days)</label><input class="input" id="app-retention" name="check_retention_days" type="number" min="7" max="3650" value="${esc(settings.check_retention_days)}"></div>
+          <div class="field"><label for="app-incident-retention">Resolved incident retention (days)</label><input class="input" id="app-incident-retention" name="incident_retention_days" type="number" min="30" max="3650" value="${esc(settings.incident_retention_days)}"></div>
+          <div class="field"><label for="app-timezone">Display timezone</label><input class="input" id="app-timezone" name="timezone" value="${esc(settings.timezone)}" placeholder="UTC"></div>
+        </div>
+        <div class="form-error" id="app-settings-error" hidden></div>
+        <div class="form-actions"><button class="btn btn-primary" type="submit" id="app-settings-save">Save application settings</button></div>
+      </form>
+    </div></div>
+
+    <div class="panel form-card" style="margin-top:14px"><div class="panel-head"><div><h2>Status page subscribers</h2><p>${subscribers.length} active subscriber${subscribers.length === 1 ? "" : "s"}.</p></div><a class="btn btn-ghost btn-sm" href="/api/admin/export" download>${icon("external")} Export data</a></div><div class="panel-body flush">
+      ${subscribers.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Email</th><th>Subscribed</th><th></th></tr></thead><tbody>${subscribers.map((subscriber) => `<tr><td>${esc(subscriber.email)}</td><td class="muted">${esc(fmtDate(subscriber.created_at))}</td><td><div class="cell-actions"><button class="btn btn-ghost btn-sm" type="button" data-subscriber-delete="${subscriber.id}">${icon("trash")}</button></div></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-panel"><strong>No subscribers yet</strong>Visitors can subscribe from the public status page.</div>`}
+    </div></div>
+
+    <div class="panel form-card" style="margin-top:14px"><div class="panel-head"><div><h2>About</h2><p>Pulse ${esc(boot.version || "1.0.0")} · Rust + SQLite</p></div></div><div class="panel-body"><p class="muted" style="font-size:12px">Pulse is a self-hosted uptime monitor. Data lives in <span class="inline-code">${esc(boot.data_dir || "data/pulse.db")}</span>. Back up the data directory to keep your history.</p></div></div>`;
+}
+
+function bindSettings() {
+  $("#account-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const box = $("#account-error");
+    box.hidden = true;
+    try {
+      const payload = { username: data.get("username") };
+      if (data.get("new_password")) {
+        payload.current_password = data.get("current_password");
+        payload.new_password = data.get("new_password");
+        payload.new_password_confirm = data.get("new_password_confirm");
+      }
+      const result = await api("/api/admin/account", { method: "PUT", body: payload });
+      state.user = result.user;
+      toast("Account updated.");
+    } catch (error) {
+      box.textContent = error.message;
+      box.hidden = false;
+    }
+  });
+  $("#app-settings-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const box = $("#app-settings-error");
+    box.hidden = true;
+    try {
+      const result = await api("/api/admin/settings", {
+        method: "PUT",
+        body: {
+          base_url: data.get("base_url"),
+          check_retention_days: Number(data.get("check_retention_days")),
+          incident_retention_days: Number(data.get("incident_retention_days")),
+          timezone: data.get("timezone"),
+        },
+      });
+      state.settings = result.app_settings;
+      toast("Settings saved.");
+    } catch (error) {
+      box.textContent = error.message;
+      box.hidden = false;
+    }
+  });
+  $$("[data-subscriber-delete]").forEach((button) => button.addEventListener("click", async () => {
+    if (!(await confirmAction("Remove subscriber?", "They will stop receiving status update emails."))) return;
+    try {
+      await api(`/api/admin/subscribers/${button.dataset.subscriberDelete}`, { method: "DELETE" });
+      toast("Subscriber removed.");
+      await loadSettings();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }));
+}
+
+/* ------------------------------------------------------------------ shell */
+function setupShell() {
+  $$(".js-theme-toggle").forEach((button) => {
+    button.addEventListener("click", () => {
+      const dark = document.documentElement.classList.toggle("dark");
+      try { localStorage.setItem("pulse-theme", dark ? "dark" : "light"); } catch (error) {}
+    });
+  });
+  $$("dialog").forEach((dialog) => {
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) closeModal();
+    });
+    dialog.addEventListener("close", () => document.body.classList.remove("no-scroll"));
+  });
+  document.addEventListener("click", (event) => {
+    const close = event.target.closest("[data-close-dialog]");
+    if (close) closeModal();
+  });
+  $$("[data-view]").forEach((button) => button.addEventListener("click", () => {
+    window.location.hash = `#/${button.dataset.view}`;
+  }));
+  $$("[data-action='logout']").forEach((button) => button.addEventListener("click", async () => {
+    try {
+      await api("/api/admin/logout", { method: "POST" });
+    } catch (error) {}
+    window.location.href = "/login";
+  }));
+  $("#sidebar-toggle")?.addEventListener("click", () => document.body.classList.toggle("sidebar-open"));
+  window.addEventListener("hashchange", () => route());
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && $("#admin-dialog").open) closeModal();
+  });
+}
+
+setupShell();
+route();

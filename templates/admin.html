@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+
+{% block head %}
+  <meta name="csrf-token" content="{{ csrf }}">
+  <link rel="stylesheet" href="/static/admin.css?v={{ asset_version }}">
+{% endblock %}
+
+{% block content %}
+<div class="admin-shell">
+  <aside class="admin-sidebar" id="admin-sidebar">
+    <a class="admin-brand" href="/admin">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none">
+          <path d="M3 17h6l3-8 5 15 4-10h8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="16" cy="16" r="13" stroke="currentColor" stroke-width="1.4" opacity=".28"/>
+        </svg>
+      </span>
+      <span class="admin-brand-copy">
+        <strong>Pulse</strong>
+        <span>Control room</span>
+      </span>
+    </a>
+
+    <div class="sidebar-label">Monitor</div>
+    <nav class="sidebar-nav" aria-label="Admin navigation">
+      <button class="sidebar-link" type="button" data-view="dashboard">
+        <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        Dashboard
+      </button>
+      <button class="sidebar-link" type="button" data-view="monitors">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+        Monitors
+        <span class="nav-count" data-nav-count="monitors">0</span>
+      </button>
+      <button class="sidebar-link" type="button" data-view="incidents">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5M12 17h.01"/></svg>
+        Incidents
+        <span class="nav-count" data-nav-count="incidents">0</span>
+      </button>
+      <button class="sidebar-link" type="button" data-view="maintenance">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.7-2.7 2.3-2.9Z"/></svg>
+        Maintenance
+      </button>
+      <button class="sidebar-link" type="button" data-view="notifications">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg>
+        Notifications
+      </button>
+    </nav>
+
+    <div class="sidebar-label" style="margin-top:18px">Publish</div>
+    <nav class="sidebar-nav" aria-label="Status page navigation">
+      <button class="sidebar-link" type="button" data-view="status-page">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/><path d="M4 9h16M9 20V9"/></svg>
+        Status page
+      </button>
+      <button class="sidebar-link" type="button" data-view="settings">
+        <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21h-4v-.09A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H3v-4h.09A1.7 1.7 0 0 0 4.6 8.6a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1.1V3h4v.09A1.7 1.7 0 0 0 15.4 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.13.38.34.72.6 1 .3.28.69.42 1.1.4H21v4h-.09a1.7 1.7 0 0 0-1.51.6Z"/></svg>
+        Settings
+      </button>
+    </nav>
+
+    <div class="sidebar-bottom">
+      <a class="sidebar-view-link" href="/" target="_blank" rel="noopener">
+        <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M14 3h7v7M10 14 21 3M21 14v7H3V3h7"/></svg>
+        View status page
+      </a>
+      <div class="sidebar-user">
+        <span class="avatar">{{ user.username|first|upper }}</span>
+        <span class="sidebar-user-copy">
+          <strong>{{ user.username }}</strong>
+          <span>Administrator</span>
+        </span>
+        <button class="icon-button js-theme-toggle" type="button" aria-label="Toggle colour theme" title="Toggle theme" style="width:28px;height:28px;border:0">
+          <svg class="icon icon-sm theme-icon-light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.66 6.34l1.41-1.41"/></svg>
+          <svg class="icon icon-sm theme-icon-dark" viewBox="0 0 24 24"><path d="M20.5 14.1A8.5 8.5 0 0 1 9.9 3.5 8.5 8.5 0 1 0 20.5 14.1Z"/></svg>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <div class="admin-main">
+    <header class="admin-topbar">
+      <div class="topbar-left">
+        <button class="icon-button menu-button" type="button" id="sidebar-toggle" aria-label="Open navigation">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+        <div class="topbar-title">
+          <span id="topbar-title">Dashboard</span>
+          <span class="badge pending" id="topbar-status">Live</span>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <a class="btn btn-ghost btn-sm" href="/" target="_blank" rel="noopener" title="Open public status page">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M14 3h7v7M10 14 21 3M21 14v7H3V3h7"/></svg>
+          <span>Status page</span>
+        </a>
+        <button class="btn btn-subtle btn-sm" type="button" data-action="logout" title="Sign out">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/></svg>
+          <span>Sign out</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="admin-content" id="main">
+      <div id="admin-view">
+        <div class="panel"><div class="panel-body muted">Loading dashboard…</div></div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<dialog class="dialog modal" id="admin-dialog" aria-labelledby="admin-dialog-title">
+  <div class="dialog-head">
+    <div>
+      <span class="eyebrow" id="admin-dialog-eyebrow">Pulse</span>
+      <h2 class="detail-title" id="admin-dialog-title">Dialog</h2>
+    </div>
+    <button class="dialog-close" type="button" data-close-dialog aria-label="Close">
+      <svg class="icon" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div class="dialog-body" id="admin-dialog-body"></div>
+  <div class="dialog-foot" id="admin-dialog-foot"></div>
+</dialog>
+
+<script id="pulse-admin-data" type="application/json" nonce="{{ nonce }}">{{ bootstrap_json|safe }}</script>
+{% endblock %}
+
+{% block scripts %}
+  <script type="module" src="/static/admin.js?v={{ asset_version }}"></script>
+{% endblock %}

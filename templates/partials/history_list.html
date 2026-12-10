@@ -1,0 +1,61 @@
+{% for item in history_items %}
+  {% if item.incident %}
+    {% set incident = item.incident %}
+    <button type="button"
+            class="history-item history-entry js-incident"
+            data-kind="incident"
+            data-search="{{ incident.title|lower }} {{ incident.summary|default('')|lower }} {% for monitor in incident.monitors %}{{ monitor.name|lower }} {% endfor %}"
+            data-incident-id="{{ incident.id }}">
+      <span class="history-date"><strong>{{ item.date|day_num }}</strong>{{ item.date|month_abbr }} {{ item.date|year_num }}</span>
+      <span class="history-icon" aria-hidden="true">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5M12 17h.01"/></svg>
+      </span>
+      <span class="history-copy">
+        <span class="history-title">
+          {{ incident.title }}
+          {% if incident.status == 'resolved' %}
+            <span class="badge ok"><span class="badge-dot"></span>Resolved</span>
+          {% else %}
+            <span class="badge down"><span class="badge-dot"></span>{{ incident.status|incident_label }}</span>
+          {% endif %}
+          {% if incident.severity != 'minor' %}<span class="badge {{ incident.severity }}">{{ incident.severity|capitalize }}</span>{% endif %}
+        </span>
+        {% if incident.summary %}<span class="history-summary">{{ incident.summary }}</span>{% endif %}
+        <span class="history-submeta">
+          {% for monitor in incident.monitors %}<span>{{ monitor.name }}</span>{% if not loop.last %}<span>·</span>{% endif %}{% endfor %}
+          <span>·</span><span>{{ incident.duration_seconds|duration }}</span>
+        </span>
+      </span>
+      <span class="history-meta">{{ item.date|time_hm }}</span>
+    </button>
+  {% elif item.maintenance %}
+    {% set maintenance = item.maintenance %}
+    <button type="button"
+            class="history-item history-entry js-maintenance"
+            data-kind="maintenance"
+            data-search="{{ maintenance.title|lower }} {{ maintenance.summary|default('')|lower }} {% for monitor in maintenance.monitors %}{{ monitor.name|lower }} {% endfor %}"
+            data-maintenance-id="{{ maintenance.id }}">
+      <span class="history-date"><strong>{{ item.date|day_num }}</strong>{{ item.date|month_abbr }} {{ item.date|year_num }}</span>
+      <span class="history-icon maintenance" aria-hidden="true">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.7-2.7 2.3-2.9Z"/></svg>
+      </span>
+      <span class="history-copy">
+        <span class="history-title">
+          {{ maintenance.title }}
+          {% if maintenance.effective_status == 'completed' %}
+            <span class="badge ok"><span class="badge-dot"></span>Completed</span>
+          {% elif maintenance.effective_status == 'in_progress' %}
+            <span class="badge maintenance"><span class="badge-dot"></span>In progress</span>
+          {% else %}
+            <span class="badge pending"><span class="badge-dot"></span>Scheduled</span>
+          {% endif %}
+        </span>
+        {% if maintenance.summary %}<span class="history-summary">{{ maintenance.summary }}</span>{% endif %}
+        <span class="history-submeta">
+          {% if maintenance.affects_all %}<span>All services</span>{% else %}{% for monitor in maintenance.monitors %}<span>{{ monitor.name }}</span>{% if not loop.last %}<span>·</span>{% endif %}{% endfor %}{% endif %}
+        </span>
+      </span>
+      <span class="history-meta">{{ item.date|time_hm }} – {{ maintenance.end_at|time_hm }}</span>
+    </button>
+  {% endif %}
+{% endfor %}

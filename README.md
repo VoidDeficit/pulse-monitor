@@ -1,0 +1,179 @@
+# Pulse
+
+**Self-hosted uptime monitoring with a clean, modern status page — written in Rust.**
+
+Pulse watches your HTTP endpoints, TCP ports, DNS records and hosts, turns failures into incidents, and publishes a polished public status page. It borrows the workflow ideas that make Uptime Kuma useful, and the calm, information-dense presentation of a modern hosted status page — implemented from scratch as a single Rust binary with SQLite.
+
+![Pulse status page](docs/status-page.png)
+
+![Pulse admin dashboard](docs/admin.png)
+
+## Features
+
+- **Monitor types** — HTTP(S), keyword, TCP port, ICMP ping, DNS, push heartbeats and manual components.
+- **Uptime that adds up** — 24h, 7d, 30d and 90-day uptime, daily history bars and response-time graphs.
+- **Automatic incidents** — failures create incidents after the configured retries; recovery resolves them.
+- **Planned maintenance** — suppress noise during a window, show it publicly and post updates.
+- **Notifications** — Discord, Slack, Telegram, ntfy, SMTP email and generic JSON webhooks.
+- **Status page subscribers** — visitors can subscribe by email; an SMTP integration can deliver incident updates to them.
+- **A status page that looks like a product** — glass header, service groups, 90-day bars, incident timeline, keyboard-friendly drawers, light/dark theme, responsive layout.
+- **Public plumbing** — RSS and JSON feeds, SVG badges, health endpoint, manifest, canonical metadata.
+- **Secure console** — first-run setup, Argon2id password hashing, server-side sessions, CSRF protection, rate-limited login and security headers.
+- **One binary, one database** — SQLite in WAL mode, embedded templates and assets, no Node.js build step and no external runtime.
+
+## Quick start
+
+Requirements: Rust 1.85+ (edition 2024), SQLite is bundled. `ping` and `dig` are optional, but enable those monitor types.
+
+```bash
+git clone https://github.com/VoidDeficit/pulse-monitor.git
+cd pulse-monitor
+cargo run
+```
+
+Open **http://localhost:3001** and follow the one-time setup at `/setup`. The public status page lives at `/`, the console at `/admin`.
+
+The database and configuration live in `./data` by default. Back up that directory.
+
+## Docker
+
+```bash
+docker compose up -d --build
+```
+
+Then visit `http://localhost:3001/setup`.
+
+The image includes `ping`, `dig`, `curl` and CA certificates. Data is persisted in the named volume `pulse-data`. To use a host directory instead, replace the volume with `./data:/data` and make sure UID `10001` can write to it:
+
+```bash
+mkdir -p data && sudo chown 10001:10001 data
+```
+
+## Configuration
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PULSE_HOST` | `0.0.0.0` | Bind address. |
+| `PULSE_PORT` | `3001` | HTTP port. |
+| `PULSE_DATA_DIR` | `./data` | Directory for the SQLite database. |
+| `PULSE_DATABASE_URL` | derived | Full SQLite URL, if you do not want the default. |
+| `PULSE_BASE_URL` | empty | Public URL used in links and notifications, e.g. `https://status.example.com`. |
+| `PULSE_SECURE_COOKIES` | `false` | Add `Secure` to the session cookie and send HSTS. Enable behind HTTPS. |
+| `PULSE_TRUST_PROXY` | `false` | Trust `X-Forwarded-*` headers for host, IP and scheme. |
+| `PULSE_WORKERS` | `16` | Maximum concurrent monitor checks. |
+| `PULSE_DISABLE_SCHEDULER` | `false` | Disable background checks (useful for API-only instances). |
+| `PULSE_LOG` | `pulse_monitor=info,...` | `tracing` filter, e.g. `pulse_monitor=debug`. |
+
+A reverse proxy should forward `Host`, `X-Forwarded-For` and `X-Forwarded-Proto`. Set `PULSE_SECURE_COOKIES=true`, `PULSE_TRUST_PROXY=true` and `PULSE_BASE_URL` when TLS terminates at the proxy.
+
+## Monitor types
+
+| Type | What it does | Notes |
+| --- | --- | --- |
+| HTTP(S) | Requests a URL and checks the status code. | Methods, custom headers, body, redirects, ignored TLS errors and accepted status codes. |
+| Keyword | HTTP request plus a body check. | Contains / does not contain, optional case sensitivity. |
+| TCP | Opens a TCP connection. | Hostname and port. |
+| Ping | Sends one ICMP echo. | Uses the system `ping`; install it if missing. |
+| DNS | Resolves a record. | A, AAAA, CNAME, MX, TXT, NS, SRV; optional resolver; uses `dig` for non-A/AAAA. |
+| Push | Waits for incoming heartbeats. | Unique URL at `/api/push/<token>`; overdue after interval + grace. |
+| Manual | A component with an operator-set state. | Up, degraded or down; no checks. |
+
+Each check supports interval, timeout, retries, retry interval, a slow-response threshold (marks degraded) and TLS expiry warnings. HTTPS certificates are inspected every 12 hours and can trigger an `ssl` notification.
+
+## Incidents and maintenance
+
+- Automatic incidents are created once failures exceed the configured retry count and resolved when checks recover.
+- Manual incidents support investigating / identified / monitoring / resolved states, severities, affected services and a public update timeline.
+- Maintenance windows apply to selected services or all services. During an active window the public page shows maintenance instead of an outage, and automatic incidents are suppressed; checks are still recorded but excluded from uptime.
+
+## Notifications
+
+Create integrations in **Admin → Notifications**. Each integration selects events and, optionally, a subset of monitors. Leaving monitors unchecked makes it global.
+
+| Provider | Configuration |
+| --- | --- |
+| Webhook | Any URL receiving a JSON POST. |
+| Discord | Discord webhook URL. |
+| Slack | Slack incoming webhook URL. |
+| Telegram | Bot token and chat ID. |
+| ntfy | Server, topic and optional access token. |
+| SMTP | Host, port, username/password, from, recipients, STARTTLS. Enable *Also email status page subscribers* to include subscribers in incident and maintenance updates. |
+
+Notifications are delivered asynchronously. Failures are stored on the integration for troubleshooting.
+
+## Public endpoints
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /` | Public status page. |
+| `GET /history` | Incident and maintenance history. |
+| `GET /maintenance` | Maintenance-only history. |
+| `GET /api/status` | JSON snapshot used by the live status page. |
+| `GET /api/monitors/{id}` | Monitor detail, recent checks and 90-day history. |
+| `GET /api/incidents/{id}` | Incident and updates. |
+| `GET /api/maintenance/{id}` | Maintenance window and updates. |
+| `GET /api/history?kind=all&q=&limit=50` | History feed. |
+| `POST /api/subscribe` | `{ "email": "..." }` — subscribe to status updates. |
+| `GET/POST /api/push/{token}` | Push-monitor heartbeat. |
+| `GET /badge.svg` | Overall status badge. |
+| `GET /badge/{id}` | Monitor status badge (`/badge/1.svg` also works). |
+| `GET /feed.xml`, `/feed.json` | RSS and JSON Feed. |
+| `GET /healthz` | Liveness and uptime JSON. |
+
+## Architecture
+
+```
+src/
+  main.rs           binary entry point
+  config.rs         environment configuration
+  db.rs             SQLite pool and schema bootstrap
+  store.rs          data access and uptime aggregation
+  checks.rs         HTTP, keyword, TCP, ping, DNS and TLS checks
+  scheduler.rs      concurrent checks, retries, incidents, maintenance, pruning
+  notifications.rs  provider integrations + async delivery queue
+  status.rs         public snapshot and detail view models
+  web/              Axum routes, auth, renderers and public/admin JSON APIs
+templates/          MiniJinja server-side templates
+static/             CSS, ES modules and SVG assets (embedded into the binary)
+migrations/         SQLite schema
+```
+
+- **Web:** Axum + Tokio
+- **Database:** SQLite via SQLx
+- **Templates:** MiniJinja
+- **Checks:** reqwest/rustls, tokio sockets, system ping/dig
+- **Frontend:** hand-written CSS and vanilla ES modules — no framework, no build step
+- **Auth:** Argon2id, opaque server-side sessions, per-session CSRF tokens
+
+## Development
+
+```bash
+cargo check
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt
+```
+
+Run with a disposable database:
+
+```bash
+PULSE_DATA_DIR=/tmp/pulse-dev PULSE_PORT=3099 cargo run
+```
+
+The status page and admin console are server-rendered; the live layer polls `/api/status` and the admin console uses the authenticated JSON API.
+
+## Security notes
+
+- Change the setup password immediately; only one administrator account is supported by the UI.
+- Serve Pulse over HTTPS in production. Use `PULSE_SECURE_COOKIES=true` and `PULSE_TRUST_PROXY=true` behind a proxy.
+- The admin API requires both an authenticated session cookie and the `X-CSRF-Token` header.
+- Monitor targets and headers can contain secrets. The admin API exposes them; keep `/admin` private.
+- Public status pages reveal monitor names, targets? No — targets, headers, bodies and push tokens are never included in public responses.
+
+## Credits and scope
+
+Pulse is an independent implementation. It is not affiliated with Uptime Kuma or m0nitor. The UI takes visual inspiration from modern status pages, while the monitoring workflow covers the core service types and incident model popularised by Uptime Kuma.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{{ page_title }}</title>
+  <meta name="description" content="{{ page_description }}">
+  {% if canonical %}<link rel="canonical" href="{{ canonical }}">{% endif %}
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="{{ page_title }}">
+  <meta property="og:description" content="{{ page_description }}">
+  <meta name="theme-color" content="{{ theme_color }}">
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="alternate" type="application/rss+xml" title="{{ status_page.title }} status" href="/feed.xml">
+  <link rel="alternate" type="application/json" title="{{ status_page.title }} status" href="/feed.json">
+  <link rel="stylesheet" href="/static/theme.css?v={{ asset_version }}">
+  {% block head %}{% endblock %}
+  <script nonce="{{ nonce }}">
+    (function () {
+      try {
+        var preference = localStorage.getItem('pulse-theme') || '{{ status_page.theme }}' || 'system';
+        var dark = preference === 'dark' || (preference !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.classList.toggle('dark', dark);
+      } catch (error) {}
+    })();
+  </script>
+</head>
+<body class="{{ body_class }}" style="--accent: {{ accent }};" data-page="{{ page_key }}">
+  <a class="skip-link" href="#main">Skip to content</a>
+  {% block content %}{% endblock %}
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

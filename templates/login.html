@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+
+{% block head %}
+  <link rel="stylesheet" href="/static/admin.css?v={{ asset_version }}">
+{% endblock %}
+
+{% block content %}
+<div class="auth-shell" id="main">
+  <div class="auth-wrap">
+    <a class="auth-brand" href="/">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none">
+          <path d="M3 17h6l3-8 5 15 4-10h8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="16" cy="16" r="13" stroke="currentColor" stroke-width="1.4" opacity=".28"/>
+        </svg>
+      </span>
+      <span class="brand-name">Pulse</span>
+    </a>
+    <div class="auth-card">
+      <h1>{% if setup %}Set up Pulse{% else %}Welcome back{% endif %}</h1>
+      <p>{% if setup %}Create the administrator account for your new monitoring console.{% else %}Sign in to manage monitors, incidents and your public status page.{% endif %}</p>
+
+      {% if error %}
+      <div class="form-error" style="margin-top:16px">{{ error }}</div>
+      {% endif %}
+
+      {% if setup %}
+      <form class="auth-form" method="post" action="/setup">
+        <div class="field">
+          <label for="site_title">Status page name</label>
+          <input class="input" id="site_title" name="site_title" type="text" value="{{ site_title }}" placeholder="Acme Status" required maxlength="60">
+        </div>
+        <div class="field">
+          <label for="username">Username</label>
+          <input class="input" id="username" name="username" type="text" value="{{ username }}" placeholder="admin" autocomplete="username" required maxlength="32">
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <input class="input" id="password" name="password" type="password" autocomplete="new-password" required minlength="8">
+          <span class="field-hint">At least 8 characters.</span>
+        </div>
+        <div class="field">
+          <label for="password_confirm">Confirm password</label>
+          <input class="input" id="password_confirm" name="password_confirm" type="password" autocomplete="new-password" required minlength="8">
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">Create console</button>
+      </form>
+      {% else %}
+      <form class="auth-form" method="post" action="/login">
+        {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+        <div class="field">
+          <label for="username">Username</label>
+          <input class="input" id="username" name="username" type="text" value="{{ username }}" autocomplete="username" required autofocus>
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <input class="input" id="password" name="password" type="password" autocomplete="current-password" required>
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">Sign in</button>
+      </form>
+      {% endif %}
+    </div>
+    <div class="auth-footer">
+      <a href="/">← Back to {{ status_page.title }}</a>
+    </div>
+  </div>
+</div>
+{% endblock %}

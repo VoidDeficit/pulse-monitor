@@ -1,0 +1,23 @@
+<footer class="public-footer">
+  <div class="wrap footer-inner">
+    <div class="footer-copy">
+      {% if status_page.footer_text %}
+        {{ status_page.footer_text }}
+      {% else %}
+        <strong>{{ status_page.title }}</strong> · Copyright © {{ current_year }}
+      {% endif %}
+    </div>
+    <div class="footer-links">
+      {% for link in status_page.footer_links %}
+        <a href="{{ link.url }}" rel="noopener">{{ link.label }}</a>
+      {% endfor %}
+      <a href="/history">History</a>
+      <a href="/feed.xml">RSS</a>
+      <a href="/feed.json">JSON</a>
+      <a href="/badge.svg">Badge</a>
+      {% if status_page.show_powered_by %}
+      <span class="powered"><span class="powered-dot" aria-hidden="true"></span><a href="https://github.com/VoidDeficit/pulse-monitor" rel="noopener">Powered by Pulse</a></span>
+      {% endif %}
+    </div>
+  </div>
+</footer>

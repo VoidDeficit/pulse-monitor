@@ -1,0 +1,50 @@
+use std::str::FromStr;
+use std::time::Duration;
+
+use anyhow::Context;
+use sqlx::SqlitePool;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+
+use crate::config::Config;
+use crate::models::{DEFAULT_APP_SETTINGS, DEFAULT_STATUS_PAGE};
+
+pub async fn connect(config: &Config) -> anyhow::Result<SqlitePool> {
+    let options = SqliteConnectOptions::from_str(&config.database_url)
+        .with_context(|| format!("Invalid SQLite URL: {}", config.database_url))?
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .foreign_keys(true)
+        .busy_timeout(Duration::from_secs(30));
+    let pool = SqlitePoolOptions::new()
+        .max_connections(12)
+        .acquire_timeout(Duration::from_secs(30))
+        .connect_with(options)
+        .await
+        .context("Could not connect to SQLite")?;
+    sqlx::raw_sql(include_str!("../migrations/0001_init.sql"))
+        .execute(&pool)
+        .await
+        .context("Could not initialise the database schema")?;
+    sqlx::query("INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)")
+        .bind("status_page")
+        .bind(DEFAULT_STATUS_PAGE)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)")
+        .bind("app")
+        .bind(DEFAULT_APP_SETTINGS)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)")
+        .bind("setup_complete")
+        .bind("false")
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        "UPDATE monitors SET last_status = manual_status          WHERE type = 'manual' AND last_status = 'pending'",
+    )
+    .execute(&pool)
+    .await?;
+    Ok(pool)
+}

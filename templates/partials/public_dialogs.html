@@ -1,0 +1,49 @@
+<dialog class="dialog" id="detail-dialog" aria-labelledby="detail-dialog-title">
+  <div class="dialog-head">
+    <div>
+      <span class="eyebrow" id="detail-dialog-eyebrow">Monitor</span>
+      <h2 class="detail-title" id="detail-dialog-title">Details</h2>
+    </div>
+    <button class="dialog-close" type="button" data-close-dialog aria-label="Close">
+      <svg class="icon" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div class="dialog-body" id="detail-dialog-body"></div>
+</dialog>
+
+<dialog class="dialog" id="subscribe-dialog" aria-labelledby="subscribe-title">
+  <div class="dialog-head">
+    <div>
+      <span class="eyebrow">Updates</span>
+      <h2 class="detail-title" id="subscribe-title">Subscribe to status updates</h2>
+    </div>
+    <button class="dialog-close" type="button" data-close-dialog aria-label="Close">
+      <svg class="icon" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div class="dialog-body">
+    <form class="subscribe-form" id="subscribe-form">
+      <p class="muted" style="font-size:12.5px">Get an email when an incident is opened, updated or resolved. No account required.</p>
+      <div class="field">
+        <label for="subscribe-email">Email address</label>
+        <input class="input" id="subscribe-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required>
+      </div>
+      <div class="field" style="position:absolute;left:-9999px" aria-hidden="true">
+        <label for="subscribe-website">Website</label>
+        <input id="subscribe-website" name="website" tabindex="-1" autocomplete="off">
+      </div>
+      <div id="subscribe-error" class="form-error" hidden></div>
+      <button class="btn btn-primary btn-block" type="submit" id="subscribe-submit">Subscribe</button>
+      <p class="subscribe-note">Your address is only used for status updates. Every email includes a one-click unsubscribe link.</p>
+    </form>
+    <div id="subscribe-success" hidden>
+      <div class="empty-state" style="border-style:solid">
+        <div class="empty-icon">
+          <svg class="icon" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg>
+        </div>
+        <h3>You're subscribed</h3>
+        <p>We'll let you know when something changes. You can unsubscribe from any email.</p>
+      </div>
+    </div>
+  </div>
+</dialog>

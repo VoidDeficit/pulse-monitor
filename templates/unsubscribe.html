@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+
+{% block head %}
+  <link rel="stylesheet" href="/static/public.css?v={{ asset_version }}">
+{% endblock %}
+
+{% block content %}
+  {% include "partials/public_header.html" %}
+  <main class="public-main" id="main">
+    <div class="wrap narrow">
+      <div class="empty-state" style="margin-top:70px">
+        <div class="empty-icon">
+          {% if success %}
+          <svg class="icon" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg>
+          {% else %}
+          <svg class="icon" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5M12 17h.01"/></svg>
+          {% endif %}
+        </div>
+        <h3>{% if success %}You're unsubscribed{% else %}Link not found{% endif %}</h3>
+        <p>{% if success %}You will no longer receive status update emails.{% else %}This unsubscribe link is invalid or has already been used.{% endif %}</p>
+        <a class="btn btn-primary" href="/" style="margin-top:16px">Back to status</a>
+      </div>
+    </div>
+  </main>
+  {% include "partials/public_footer.html" %}
+{% endblock %}
