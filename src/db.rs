@@ -54,6 +54,15 @@ pub async fn connect(config: &Config) -> anyhow::Result<SqlitePool> {
         "global INTEGER NOT NULL DEFAULT 1",
     )
     .await?;
+    ensure_column(&pool, "monitors", "game_key", "game_key TEXT").await?;
+    ensure_column(&pool, "monitors", "udp_payload", "udp_payload TEXT").await?;
+    ensure_column(
+        &pool,
+        "monitors",
+        "udp_expect_response",
+        "udp_expect_response INTEGER NOT NULL DEFAULT 0",
+    )
+    .await?;
     sqlx::query(
         "UPDATE notifications SET global = 0 WHERE EXISTS \
          (SELECT 1 FROM monitor_notifications mn WHERE mn.notification_id = notifications.id)",

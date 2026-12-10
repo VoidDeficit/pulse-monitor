@@ -8,6 +8,7 @@ const state = {
   statusPage: boot.status_page,
   settings: boot.app_settings,
   groups: boot.groups || [],
+  gamedigGames: [],
   monitors: boot.monitors || [],
   notifications: boot.notifications || [],
   view: "dashboard",
@@ -40,8 +41,10 @@ const TYPE_LABELS = {
   http: "HTTP(S)",
   keyword: "Keyword",
   tcp: "TCP port",
+  udp: "UDP ping",
   ping: "Ping",
   dns: "DNS",
+  gamedig: "GameDig",
   push: "Push",
   manual: "Manual",
 };
@@ -387,7 +390,12 @@ function monitorStatus(monitor) {
 
 function monitorTarget(monitor) {
   if (monitor.type === "http" || monitor.type === "keyword") return monitor.url || "No URL";
-  if (monitor.type === "tcp") return `${monitor.hostname || "host"}:${monitor.port || "port"}`;
+  if (monitor.type === "gamedig") {
+    return `${monitor.hostname || "host"}:${monitor.port || "default"} · ${monitor.game_key || "game"}`;
+  }
+  if (monitor.type === "tcp" || monitor.type === "udp") {
+    return `${monitor.hostname || "host"}:${monitor.port || "default"}`;
+  }
   if (monitor.type === "ping" || monitor.type === "dns") return monitor.hostname || "No hostname";
   if (monitor.type === "push") return "Heartbeat endpoint";
   return "Manual component";
@@ -534,6 +542,8 @@ function monitorForm(monitor) {
     active: true,
     keyword_type: "contains",
     dns_record_type: "A",
+    udp_payload: "ping",
+    udp_expect_response: false,
     manual_status: "up",
     notification_ids: [],
   };
@@ -566,7 +576,22 @@ function monitorForm(monitor) {
     <div data-type-section="tcp">
       <div class="form-grid">
         <div class="field"><label for="monitor-hostname-tcp">Hostname</label><input class="input" id="monitor-hostname-tcp" name="hostname_tcp" value="${esc(m.hostname || "")}" placeholder="db.example.com"></div>
-        <div class="field"><label for="monitor-port">Port</label><input class="input" id="monitor-port" name="port" type="number" min="1" max="65535" value="${esc(m.port || "")}" placeholder="5432"></div>
+        <div class="field"><label for="monitor-port-tcp">Port</label><input class="input" id="monitor-port-tcp" name="port_tcp" type="number" min="1" max="65535" value="${esc(m.port || "")}" placeholder="5432"></div>
+      </div>
+    </div>
+    <div data-type-section="udp">
+      <div class="form-grid">
+        <div class="field"><label for="monitor-hostname-udp">Hostname</label><input class="input" id="monitor-hostname-udp" name="hostname_udp" value="${esc(m.hostname || "")}" placeholder="game.example.com"></div>
+        <div class="field"><label for="monitor-port-udp">Port</label><input class="input" id="monitor-port-udp" name="port_udp" type="number" min="1" max="65535" value="${esc(m.port || "")}" placeholder="27015"></div>
+        <div class="field span-2"><label for="monitor-udp-payload">Payload (optional)</label><input class="input" id="monitor-udp-payload" name="udp_payload" value="${esc(m.udp_payload || "ping")}" maxlength="4096" placeholder="ping"><span class="field-hint">Sent as a single UDP datagram. Empty uses <span class="inline-code">ping</span>.</span></div>
+        <label class="check-card span-2"><input type="checkbox" name="udp_expect_response" ${m.udp_expect_response ? "checked" : ""}><span>Require a UDP response<small>Off: a sent datagram is considered up unless the network reports the port unreachable.</small></span></label>
+      </div>
+    </div>
+    <div data-type-section="gamedig">
+      <div class="form-grid">
+        <div class="field"><label for="monitor-hostname-gamedig">Hostname</label><input class="input" id="monitor-hostname-gamedig" name="hostname_gamedig" value="${esc(m.hostname || "")}" placeholder="mc.example.com"></div>
+        <div class="field"><label for="monitor-port-gamedig">Query port (optional)</label><input class="input" id="monitor-port-gamedig" name="port_gamedig" type="number" min="1" max="65535" value="${esc(m.port || "")}" placeholder="Use game default"></div>
+        <div class="field span-2"><label for="monitor-gamedig-game">Game</label><input class="input" id="monitor-gamedig-game" name="game_key" list="gamedig-games" value="${esc(m.game_key || "")}" placeholder="minecraft, csgo, rust, tf2…"><datalist id="gamedig-games">${state.gamedigGames.map((game) => `<option value="${esc(game.key)}">${esc(game.name)} (port ${game.default_port})</option>`).join("")}</datalist><span class="field-hint">Uses the rust-gamedig definitions. Port is optional and defaults to the game's standard query port.</span></div>
       </div>
     </div>
     <div data-type-section="ping dns">
@@ -683,7 +708,18 @@ function buildMonitorPayload(form) {
   if (type === "push") payload.push_grace_seconds = Number(value("push_grace_seconds")) || 60;
   if (type === "tcp") {
     payload.hostname = value("hostname_tcp");
-    payload.port = Number(value("port")) || null;
+    payload.port = Number(value("port_tcp")) || null;
+  }
+  if (type === "udp") {
+    payload.hostname = value("hostname_udp");
+    payload.port = Number(value("port_udp")) || null;
+    payload.udp_payload = value("udp_payload") || "ping";
+    payload.udp_expect_response = data.has("udp_expect_response");
+  }
+  if (type === "gamedig") {
+    payload.hostname = value("hostname_gamedig");
+    payload.port = Number(value("port_gamedig")) || null;
+    payload.game_key = value("game_key");
   }
   if (type === "ping") payload.hostname = value("hostname_network");
   if (type === "dns") {
@@ -1494,6 +1530,15 @@ function bindSettings() {
 }
 
 /* ------------------------------------------------------------------ shell */
+async function loadReferenceData() {
+  try {
+    const data = await api("/api/admin/gamedig-games");
+    state.gamedigGames = data.games || [];
+  } catch (error) {
+    // GameDig still works with a manually typed game key.
+  }
+}
+
 function setupShell() {
   $$(".js-theme-toggle").forEach((button) => {
     button.addEventListener("click", () => {
@@ -1538,4 +1583,5 @@ function setupShell() {
 }
 
 setupShell();
+loadReferenceData();
 route();

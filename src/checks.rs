@@ -57,8 +57,10 @@ pub async fn run_check(monitor: &Monitor, fetch_certificate: bool) -> CheckResul
     match monitor.monitor_type.as_str() {
         "http" | "keyword" => check_http(monitor, fetch_certificate).await,
         "tcp" => check_tcp(monitor).await,
+        "udp" => check_udp(monitor).await,
         "ping" => check_ping(monitor).await,
         "dns" => check_dns(monitor).await,
+        "gamedig" => check_gamedig(monitor).await,
         "push" => CheckResult::down(None, "Push monitors wait for an incoming heartbeat."),
         "manual" => CheckResult::up(0.0, None, "Manual component"),
         other => CheckResult::down(None, format!("Unsupported monitor type: {other}")),
@@ -334,6 +336,160 @@ async fn check_tcp(monitor: &Monitor) -> CheckResult {
             "TCP connection timed out.",
         ),
     }
+}
+
+async fn check_udp(monitor: &Monitor) -> CheckResult {
+    let Some(host) = monitor.hostname.as_deref() else {
+        return CheckResult::down(None, "No hostname configured.");
+    };
+    let Some(port) = monitor.port else {
+        return CheckResult::down(None, "No UDP port configured.");
+    };
+    let addresses = match timeout(
+        Duration::from_secs_f64(monitor.timeout_seconds),
+        tokio::net::lookup_host((host, port as u16)),
+    )
+    .await
+    {
+        Ok(Ok(addresses)) => addresses.collect::<Vec<_>>(),
+        Ok(Err(error)) => {
+            return CheckResult::down(None, format!("Could not resolve {host}: {error}"));
+        }
+        Err(_) => return CheckResult::down(None, "UDP hostname resolution timed out."),
+    };
+    let Some(address) = addresses.first().copied() else {
+        return CheckResult::down(None, "No addresses returned.");
+    };
+    let bind_address = if address.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    };
+    let socket = match tokio::net::UdpSocket::bind(bind_address).await {
+        Ok(socket) => socket,
+        Err(error) => {
+            return CheckResult::down(None, format!("Could not open UDP socket: {error}"));
+        }
+    };
+    if let Err(error) = socket.connect(address).await {
+        return CheckResult::down(None, format!("Could not connect UDP socket: {error}"));
+    }
+    let payload = monitor.udp_payload.as_deref().unwrap_or("ping").as_bytes();
+    let started = Instant::now();
+    if let Err(error) = socket.send(payload).await {
+        return CheckResult::down(
+            Some(round_ms(started.elapsed().as_secs_f64() * 1000.0)),
+            format!("UDP send failed: {error}"),
+        );
+    }
+    let expect_response = monitor.udp_expect_response;
+    let wait_seconds = if expect_response {
+        monitor.timeout_seconds
+    } else {
+        monitor.timeout_seconds.clamp(0.1, 0.5)
+    };
+    let mut buffer = [0u8; 4096];
+    match timeout(
+        Duration::from_secs_f64(wait_seconds),
+        socket.recv(&mut buffer),
+    )
+    .await
+    {
+        Ok(Ok(size)) => CheckResult::up(
+            started.elapsed().as_secs_f64() * 1000.0,
+            None,
+            format!("UDP response received from {host}:{port} ({size} bytes)."),
+        ),
+        Ok(Err(error)) => CheckResult::down(
+            Some(round_ms(started.elapsed().as_secs_f64() * 1000.0)),
+            format!("UDP check failed: {error}"),
+        ),
+        Err(_) if expect_response => CheckResult::down(
+            Some(round_ms(started.elapsed().as_secs_f64() * 1000.0)),
+            format!("No UDP response from {host}:{port}."),
+        ),
+        Err(_) => CheckResult::up(
+            started.elapsed().as_secs_f64() * 1000.0,
+            None,
+            format!("UDP datagram sent to {host}:{port} (no response required)."),
+        ),
+    }
+}
+
+async fn check_gamedig(monitor: &Monitor) -> CheckResult {
+    let Some(host) = monitor.hostname.as_deref() else {
+        return CheckResult::down(None, "No hostname configured.");
+    };
+    let Some(game_key) = monitor.game_key.as_deref() else {
+        return CheckResult::down(None, "No GameDig game configured.");
+    };
+    let Some(game) = gamedig::GAMES.get(game_key) else {
+        return CheckResult::down(None, format!("Unknown GameDig game: {game_key}"));
+    };
+    let port = monitor
+        .port
+        .and_then(|port| u16::try_from(port).ok())
+        .unwrap_or(game.default_port);
+    let started = Instant::now();
+    let addresses = match timeout(
+        Duration::from_secs_f64(monitor.timeout_seconds),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    {
+        Ok(Ok(addresses)) => addresses.take(3).collect::<Vec<_>>(),
+        Ok(Err(error)) => {
+            return CheckResult::down(None, format!("Could not resolve {host}: {error}"));
+        }
+        Err(_) => return CheckResult::down(None, "GameDig hostname resolution timed out."),
+    };
+    if addresses.is_empty() {
+        return CheckResult::down(None, "No addresses returned.");
+    }
+    let timeout_seconds = monitor.timeout_seconds;
+    let game_name = game.name;
+    let mut last_error = String::new();
+    for address in addresses {
+        let key = game_key.to_string();
+        let query = tokio::task::spawn_blocking(move || {
+            let Some(game) = gamedig::GAMES.get(&key) else {
+                return Err("Unknown GameDig game.".to_string());
+            };
+            let settings = gamedig::TimeoutSettings::new(
+                Some(Duration::from_secs_f64(timeout_seconds)),
+                Some(Duration::from_secs_f64(timeout_seconds)),
+                Some(Duration::from_secs_f64(timeout_seconds)),
+                0,
+            )
+            .map_err(|error| format!("Invalid GameDig timeout: {error}"))?;
+            gamedig::query_with_timeout(game, &address.ip(), Some(address.port()), Some(settings))
+                .map(|response| {
+                    let server_name = response
+                        .name()
+                        .or_else(|| response.description())
+                        .unwrap_or("Unnamed server");
+                    let map = response.map().unwrap_or("unknown map");
+                    let players = response.players_online();
+                    let maximum = response.players_maximum();
+                    format!(
+                        "{game_name} responded: {server_name} · {map} · {players}/{maximum} players"
+                    )
+                })
+                .map_err(|error| error.to_string())
+        })
+        .await;
+        match query {
+            Ok(Ok(message)) => {
+                return CheckResult::up(started.elapsed().as_secs_f64() * 1000.0, None, message);
+            }
+            Ok(Err(error)) => last_error = error,
+            Err(error) => last_error = format!("GameDig task failed: {error}"),
+        }
+    }
+    CheckResult::down(
+        Some(round_ms(started.elapsed().as_secs_f64() * 1000.0)),
+        format!("GameDig query failed: {last_error}"),
+    )
 }
 
 async fn check_ping(monitor: &Monitor) -> CheckResult {

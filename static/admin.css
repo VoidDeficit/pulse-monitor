@@ -468,10 +468,13 @@ body.auth::before {
 
 .quick-list {
   display: grid;
+  min-width: 0;
 }
 
 .quick-item {
   display: flex;
+  min-width: 0;
+  overflow: hidden;
   align-items: flex-start;
   gap: 10px;
   padding: 11px 14px;
@@ -570,6 +573,8 @@ body.auth::before {
 
 .admin-list-item {
   display: flex;
+  min-width: 0;
+  overflow: hidden;
   align-items: flex-start;
   gap: 12px;
   padding: 13px 15px;

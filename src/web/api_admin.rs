@@ -89,6 +89,21 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
     response
 }
 
+pub async fn gamedig_games() -> Json<Value> {
+    let mut games: Vec<Value> = gamedig::GAMES
+        .entries()
+        .map(|(key, game)| {
+            json!({
+                "key": *key,
+                "name": game.name,
+                "default_port": game.default_port,
+            })
+        })
+        .collect();
+    games.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Json(json!({"games": games}))
+}
+
 pub async fn list_monitors(
     State(state): State<AppState>,
     headers: HeaderMap,

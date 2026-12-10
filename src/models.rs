@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::FromRow;
 
-pub const MONITOR_TYPES: &[&str] = &["http", "keyword", "tcp", "ping", "dns", "push", "manual"];
+pub const MONITOR_TYPES: &[&str] = &[
+    "http", "keyword", "tcp", "udp", "ping", "dns", "gamedig", "push", "manual",
+];
 pub const INCIDENT_STATUSES: &[&str] = &["investigating", "identified", "monitoring", "resolved"];
 pub const INCIDENT_SEVERITIES: &[&str] = &["minor", "major", "critical"];
 pub const MAINTENANCE_STATUSES: &[&str] = &["scheduled", "in_progress", "completed"];
@@ -82,6 +84,9 @@ pub struct Monitor {
     pub keyword_case_sensitive: bool,
     pub dns_record_type: String,
     pub dns_resolver: Option<String>,
+    pub game_key: Option<String>,
+    pub udp_payload: Option<String>,
+    pub udp_expect_response: bool,
     pub headers_json: Option<String>,
     pub body: Option<String>,
     pub ignore_tls: bool,
@@ -409,6 +414,9 @@ pub struct MonitorPayload {
     pub keyword_case_sensitive: Option<bool>,
     pub dns_record_type: Option<String>,
     pub dns_resolver: Option<String>,
+    pub game_key: Option<String>,
+    pub udp_payload: Option<String>,
+    pub udp_expect_response: Option<bool>,
     pub headers_json: Option<String>,
     pub body: Option<String>,
     pub ignore_tls: Option<bool>,

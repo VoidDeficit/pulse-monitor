@@ -116,6 +116,9 @@ async fn public_and_admin_flow() {
         keyword_case_sensitive: None,
         dns_record_type: None,
         dns_resolver: None,
+        game_key: None,
+        udp_payload: None,
+        udp_expect_response: None,
         headers_json: None,
         body: None,
         ignore_tls: None,
@@ -218,4 +221,80 @@ async fn rejects_invalid_csrf() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn udp_and_gamedig_monitors_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path().to_path_buf());
+    let pool = pulse_monitor::db::connect(&config).await.unwrap();
+    let store = Store::new(pool);
+
+    let udp_payload: MonitorPayload = serde_json::from_value(serde_json::json!({
+        "name": "UDP echo",
+        "type": "udp",
+        "hostname": "127.0.0.1",
+        "port": 9,
+        "udp_payload": "hello",
+        "udp_expect_response": true,
+        "interval_seconds": 10,
+        "active": true
+    }))
+    .unwrap();
+    let udp = store.create_monitor(udp_payload).await.unwrap();
+    assert_eq!(udp.monitor_type, "udp");
+    assert_eq!(udp.hostname.as_deref(), Some("127.0.0.1"));
+    assert_eq!(udp.udp_payload.as_deref(), Some("hello"));
+    assert!(udp.udp_expect_response);
+
+    let game_payload: MonitorPayload = serde_json::from_value(serde_json::json!({
+        "name": "Minecraft",
+        "type": "gamedig",
+        "hostname": "127.0.0.1",
+        "port": 25565,
+        "game_key": "minecraft",
+        "interval_seconds": 60,
+        "active": true
+    }))
+    .unwrap();
+    let game = store.create_monitor(game_payload).await.unwrap();
+    assert_eq!(game.monitor_type, "gamedig");
+    assert_eq!(game.game_key.as_deref(), Some("minecraft"));
+
+    let updated_payload: MonitorPayload = serde_json::from_value(serde_json::json!({
+        "type": "udp",
+        "hostname": "127.0.0.1",
+        "port": 9,
+        "udp_payload": "ping",
+        "udp_expect_response": false,
+        "interval_seconds": 10
+    }))
+    .unwrap();
+    let updated = store
+        .update_monitor(game.id, updated_payload)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.monitor_type, "udp");
+    assert_eq!(updated.udp_payload.as_deref(), Some("ping"));
+    assert!(!updated.udp_expect_response);
+}
+
+#[tokio::test]
+async fn rejects_unknown_gamedig_game() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path().to_path_buf());
+    let pool = pulse_monitor::db::connect(&config).await.unwrap();
+    let store = Store::new(pool);
+    let payload: MonitorPayload = serde_json::from_value(serde_json::json!({
+        "name": "Bad game",
+        "type": "gamedig",
+        "hostname": "127.0.0.1",
+        "game_key": "definitely-not-a-game",
+        "interval_seconds": 60,
+        "active": true
+    }))
+    .unwrap();
+    let error = store.create_monitor(payload).await.unwrap_err();
+    assert!(error.to_string().contains("Unknown GameDig game"));
 }

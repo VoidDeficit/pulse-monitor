@@ -209,6 +209,7 @@ pub fn router(state: AppState) -> Router {
             "/monitors",
             get(api_admin::list_monitors).post(api_admin::create_monitor),
         )
+        .route("/gamedig-games", get(api_admin::gamedig_games))
         .route(
             "/monitors/{id}",
             get(api_admin::get_monitor)

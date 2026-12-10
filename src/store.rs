@@ -33,6 +33,9 @@ struct MonitorConfig {
     keyword_case_sensitive: bool,
     dns_record_type: String,
     dns_resolver: Option<String>,
+    game_key: Option<String>,
+    udp_payload: Option<String>,
+    udp_expect_response: bool,
     headers_json: Option<String>,
     body: Option<String>,
     ignore_tls: bool,
@@ -638,11 +641,11 @@ impl Store {
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO monitors(name, description, type, group_id, url, hostname, port, method, \
              accepted_status_codes, keyword, keyword_type, keyword_case_sensitive, dns_record_type, \
-             dns_resolver, headers_json, body, ignore_tls, follow_redirects, interval_seconds, \
+             dns_resolver, game_key, udp_payload, udp_expect_response, headers_json, body, ignore_tls, follow_redirects, interval_seconds, \
              timeout_seconds, retries, retry_interval_seconds, slow_threshold_ms, ssl_warning_days, \
              active, sort_order, push_token, push_grace_seconds, manual_status, last_status, next_check_at, \
              created_at, updated_at) \
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
              RETURNING id",
         )
         .bind(&config.name)
@@ -659,6 +662,9 @@ impl Store {
         .bind(config.keyword_case_sensitive)
         .bind(&config.dns_record_type)
         .bind(&config.dns_resolver)
+        .bind(&config.game_key)
+        .bind(&config.udp_payload)
+        .bind(config.udp_expect_response)
         .bind(&config.headers_json)
         .bind(&config.body)
         .bind(config.ignore_tls)
@@ -711,6 +717,7 @@ impl Store {
             "UPDATE monitors SET name = ?, description = ?, type = ?, group_id = ?, url = ?, \
              hostname = ?, port = ?, method = ?, accepted_status_codes = ?, keyword = ?, \
              keyword_type = ?, keyword_case_sensitive = ?, dns_record_type = ?, dns_resolver = ?, \
+             game_key = ?, udp_payload = ?, udp_expect_response = ?, \
              headers_json = ?, body = ?, ignore_tls = ?, follow_redirects = ?, interval_seconds = ?, \
              timeout_seconds = ?, retries = ?, retry_interval_seconds = ?, slow_threshold_ms = ?, \
              ssl_warning_days = ?, active = ?, sort_order = ?, push_grace_seconds = ?, \
@@ -733,6 +740,9 @@ impl Store {
         .bind(config.keyword_case_sensitive)
         .bind(&config.dns_record_type)
         .bind(&config.dns_resolver)
+        .bind(&config.game_key)
+        .bind(&config.udp_payload)
+        .bind(config.udp_expect_response)
         .bind(&config.headers_json)
         .bind(&config.body)
         .bind(config.ignore_tls)
@@ -2813,6 +2823,30 @@ impl MonitorConfig {
         if !["A", "AAAA", "CNAME", "MX", "TXT", "NS", "SRV"].contains(&dns_record_type.as_str()) {
             crate::invalid!("Unsupported DNS record type.");
         }
+        let game_key = match payload.game_key.clone() {
+            Some(value) => {
+                if value.trim().is_empty() {
+                    None
+                } else {
+                    Some(value.trim().to_string())
+                }
+            }
+            None => existing.and_then(|m| m.game_key.clone()),
+        };
+        let udp_payload = match payload.udp_payload.clone() {
+            Some(value) => {
+                if value.is_empty() {
+                    None
+                } else {
+                    Some(value)
+                }
+            }
+            None => existing.and_then(|m| m.udp_payload.clone()),
+        };
+        let udp_expect_response = payload
+            .udp_expect_response
+            .or_else(|| existing.map(|m| m.udp_expect_response))
+            .unwrap_or(false);
         let headers_json = match payload.headers_json.clone() {
             Some(value) => {
                 if value.trim().is_empty() {
@@ -2932,9 +2966,46 @@ impl MonitorConfig {
                     crate::invalid!("A valid hostname is required for this monitor.");
                 }
             }
+            "udp" => {
+                let host = hostname.as_deref().unwrap_or("").trim();
+                if host.is_empty() || host.starts_with('-') || host.chars().any(char::is_whitespace)
+                {
+                    crate::invalid!("A valid hostname is required for UDP monitors.");
+                }
+                if !port.is_some_and(|port| (1..=65535).contains(&port)) {
+                    crate::invalid!("A valid UDP port is required.");
+                }
+                if udp_payload
+                    .as_deref()
+                    .is_some_and(|payload| payload.len() > 4096)
+                {
+                    crate::invalid!("UDP payload must be at most 4096 bytes.");
+                }
+            }
+            "gamedig" => {
+                let host = hostname.as_deref().unwrap_or("").trim();
+                if host.is_empty() || host.starts_with('-') || host.chars().any(char::is_whitespace)
+                {
+                    crate::invalid!("A valid hostname is required for GameDig monitors.");
+                }
+                let Some(key) = game_key.as_deref() else {
+                    crate::invalid!("Choose a supported GameDig game.");
+                };
+                if gamedig::GAMES.get(key).is_none() {
+                    crate::invalid!("Unknown GameDig game: {key}");
+                }
+                if port.is_some_and(|port| !(1..=65535).contains(&port)) {
+                    crate::invalid!("GameDig port must be between 1 and 65535.");
+                }
+            }
             _ => {}
         }
 
+        let udp_payload = if monitor_type == "udp" {
+            udp_payload.or_else(|| Some("ping".to_string()))
+        } else {
+            udp_payload
+        };
         Ok(Self {
             name: name.trim().to_string(),
             description,
@@ -2962,6 +3033,9 @@ impl MonitorConfig {
                 }
                 None => existing.and_then(|m| m.dns_resolver.clone()),
             },
+            game_key,
+            udp_payload,
+            udp_expect_response,
             headers_json,
             body,
             ignore_tls: payload

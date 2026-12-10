@@ -14,7 +14,7 @@ Long monitor forms scroll inside the dialog while the action footer stays visibl
 
 ## Features
 
-- **Monitor types** — HTTP(S), keyword, TCP port, ICMP ping, DNS, push heartbeats and manual components.
+- **Monitor types** — HTTP(S), keyword, TCP port, UDP ping, ICMP ping, DNS, GameDig game-server queries, push heartbeats and manual components.
 - **Uptime that adds up** — 24h, 7d, 30d and 90-day uptime, daily history bars and response-time graphs.
 - **Automatic incidents** — failures create incidents after the configured retries; recovery resolves them.
 - **Planned maintenance** — suppress noise during a window, show it publicly and post updates.
@@ -95,7 +95,9 @@ A reverse proxy should forward `Host`, `X-Forwarded-For` and `X-Forwarded-Proto`
 | HTTP(S) | Requests a URL and checks the status code. | Methods, custom headers, body, redirects, ignored TLS errors and accepted status codes. |
 | Keyword | HTTP request plus a body check. | Contains / does not contain, optional case sensitivity. |
 | TCP | Opens a TCP connection. | Hostname and port. |
+| UDP | Sends a UDP datagram to a host/port. | Optional payload; optionally require a response. Closed ports are detected through ICMP unreachable where the OS reports it. |
 | Ping | Sends one ICMP echo. | Uses the system `ping`; install it if missing. |
+| GameDig | Queries a game server using rust-gamedig definitions. | Game key, hostname, optional query port. Shows server name/map/player counts. |
 | DNS | Resolves a record. | A, AAAA, CNAME, MX, TXT, NS, SRV; optional resolver; uses `dig` for non-A/AAAA. |
 | Push | Waits for incoming heartbeats. | Unique URL at `/api/push/<token>`; overdue after interval + grace. |
 | Manual | A component with an operator-set state. | Up, degraded or down; no checks. |
@@ -150,7 +152,7 @@ src/
   config.rs         environment configuration
   db.rs             SQLite pool and schema bootstrap
   store.rs          data access and uptime aggregation
-  checks.rs         HTTP, keyword, TCP, ping, DNS and TLS checks
+  checks.rs         HTTP, keyword, TCP, UDP, ping, DNS, GameDig and TLS checks
   scheduler.rs      concurrent checks, retries, incidents, maintenance, pruning
   notifications.rs  provider integrations + async delivery queue
   status.rs         public snapshot and detail view models
@@ -163,7 +165,7 @@ migrations/         SQLite schema
 - **Web:** Axum + Tokio
 - **Database:** SQLite via SQLx
 - **Templates:** MiniJinja
-- **Checks:** reqwest/rustls, tokio sockets, system ping/dig
+- **Checks:** reqwest/rustls, tokio sockets, rust-gamedig, system ping/dig
 - **Frontend:** hand-written CSS and vanilla ES modules — no framework, no build step
 - **Auth:** Argon2id, opaque server-side sessions, per-session CSRF tokens
 
