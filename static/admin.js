@@ -14,6 +14,8 @@ const state = {
   view: "dashboard",
   detailMonitorId: null,
   monitorDetail: null,
+  detailRequestId: 0,
+  routeSeq: 0,
   overview: null,
   incidents: null,
   maintenance: null,
@@ -68,6 +70,10 @@ const NOTIFICATION_LABELS = {
   smtp: "Email / SMTP",
   ntfy: "ntfy",
 };
+
+const MAX_LOGO_BYTES = 1024 * 1024;
+const LOGO_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const PULSE_MARK = '<svg viewBox="0 0 32 32" fill="none"><path d="M3 17h6l3-8 5 15 4-10h8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="16" cy="16" r="13" stroke="currentColor" stroke-width="1.4" opacity=".28"/></svg>';
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (character) => ({
@@ -219,10 +225,15 @@ function modalError(message) {
     box = document.createElement("div");
     box.id = "modal-form-error";
     box.className = "form-error";
-    $("#admin-dialog-body").prepend(box);
   }
+  box.setAttribute("role", "alert");
+  box.setAttribute("tabindex", "-1");
   box.textContent = message;
   box.hidden = false;
+  const body = $("#admin-dialog-body");
+  if (body && box.parentElement !== body) body.prepend(box);
+  box.scrollIntoView({ block: "nearest" });
+  box.focus({ preventScroll: true });
 }
 
 async function confirmAction(title, message, confirmLabel = "Delete") {
@@ -257,7 +268,11 @@ function updateNavCounts() {
   if (monitorCount) monitorCount.textContent = String(state.monitors.length);
   const incidentCount = $("[data-nav-count='incidents']");
   if (incidentCount) {
-    const active = (state.overview?.active_incidents || state.incidents?.filter((incident) => incident.status !== "resolved") || []).length;
+    const active =
+      state.overview?.active_incidents ??
+      (state.incidents
+        ? state.incidents.filter((incident) => incident.status !== "resolved").length
+        : boot.stats?.active_incidents ?? 0);
     incidentCount.textContent = String(active);
   }
 }
@@ -286,7 +301,11 @@ const routes = {
 };
 
 async function route(force = false) {
-  const hash = window.location.hash.replace(/^#\/?/, "");
+  const rawHash = window.location.hash.replace(/^#\/?/, "");
+  const hash = rawHash.split(/[?#]/)[0].replace(/\/+$/, "");
+  if (rawHash !== hash) {
+    history.replaceState(null, "", hash ? `#/${hash}` : "#/dashboard");
+  }
   const detailMatch = hash.match(/^monitors\/(\d+)$/);
   const next = detailMatch ? "monitor-detail" : routes[hash] ? hash : "dashboard";
   const detailId = detailMatch ? Number(detailMatch[1]) : null;
@@ -298,6 +317,10 @@ async function route(force = false) {
   ) {
     return;
   }
+  const previousView = state.view;
+  const previousDetail = state.detailMonitorId;
+  const token = ++state.routeSeq;
+  state.detailRequestId += 1;
   state.view = next;
   state.detailMonitorId = detailId;
   setNav(next === "monitor-detail" ? "monitors" : next);
@@ -305,13 +328,17 @@ async function route(force = false) {
   view.dataset.loaded = "0";
   view.innerHTML = loading();
   document.body.classList.remove("sidebar-open");
+  if (next !== previousView || detailId !== previousDetail) {
+    window.scrollTo({ top: 0, left: 0 });
+  }
   try {
     if (next === "monitor-detail") await loadMonitorDetail(detailId);
     else await routes[next]();
+    if (token !== state.routeSeq) return;
     view.dataset.loaded = "1";
     updateNavCounts();
   } catch (error) {
-    view.innerHTML = errorPanel(error);
+    if (token === state.routeSeq) view.innerHTML = errorPanel(error);
   }
 }
 
@@ -332,7 +359,7 @@ function renderDashboard(data) {
   const counts = data.stats.monitors;
   const monitorRows = data.monitors.slice(0, 9).map((monitor) => {
     const status = monitorStatus(monitor);
-    return `<tr class="clickable-row" data-dashboard-monitor="${monitor.id}">
+    return `<tr class="clickable-row" data-dashboard-monitor="${monitor.id}" tabindex="0" role="link" aria-label="Open ${esc(monitor.name)} details">
       <td><div class="cell-main">${esc(monitor.name)}</div><div class="cell-sub">${esc(TYPE_LABELS[monitor.type] || monitor.type)} · ${esc(monitorTarget(monitor))}</div></td>
       <td><span class="status-cell"><span class="status-dot status-${statusClass(status)}"></span>${esc(STATUS_LABELS[status] || status)}</span></td>
       <td class="table-num">${esc(fmtMs(monitor.last_response_ms))}</td>
@@ -403,10 +430,18 @@ function bindDashboard() {
     const monitor = state.monitors.find((item) => String(item.id) === button.dataset.dashboardEdit);
     if (monitor) openMonitorForm(monitor);
   }));
-  $$("[data-dashboard-monitor]").forEach((row) => row.addEventListener("click", (event) => {
-    if (event.target.closest("button")) return;
-    window.location.hash = `#/monitors/${row.dataset.dashboardMonitor}`;
-  }));
+  $$("[data-dashboard-monitor]").forEach((row) => {
+    row.addEventListener("click", (event) => {
+      if (event.target.closest("button")) return;
+      window.location.hash = `#/monitors/${row.dataset.dashboardMonitor}`;
+    });
+    row.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      if (event.target.closest("button")) return;
+      event.preventDefault();
+      window.location.hash = `#/monitors/${row.dataset.dashboardMonitor}`;
+    });
+  });
 }
 
 function monitorStatus(monitor) {
@@ -464,7 +499,7 @@ function renderMonitors() {
 function monitorRows() {
   return state.monitors.map((monitor) => {
     const status = monitorStatus(monitor);
-    return `<tr data-monitor-row="${monitor.id}" data-type="${esc(monitor.type)}" data-search="${esc((monitor.name + " " + monitorTarget(monitor) + " " + (monitor.group_name || "")).toLowerCase())}">
+    return `<tr data-monitor-row="${monitor.id}" data-type="${esc(monitor.type)}" data-search="${esc((monitor.name + " " + monitorTarget(monitor) + " " + (monitor.group_name || "")).toLowerCase())}" tabindex="0" role="link" aria-label="Open ${esc(monitor.name)} details">
       <td><div class="cell-main">${esc(monitor.name)}</div><div class="cell-sub">${esc(monitorTarget(monitor))}</div></td>
       <td><span class="badge">${esc(TYPE_LABELS[monitor.type] || monitor.type)}</span></td>
       <td class="muted">${esc(monitor.group_name || "Ungrouped")}</td>
@@ -485,10 +520,18 @@ function monitorRows() {
 function bindMonitors() {
   const tbody = $("#monitors-table tbody");
   tbody.innerHTML = monitorRows() || `<tr class="empty-row"><td colspan="8">No monitors yet. Add your first check.</td></tr>`;
+  const openRow = (row) => {
+    if (row) window.location.hash = `#/monitors/${row.dataset.monitorRow}`;
+  };
   tbody.addEventListener("click", (event) => {
     if (event.target.closest("button")) return;
-    const row = event.target.closest("[data-monitor-row]");
-    if (row) window.location.hash = `#/monitors/${row.dataset.monitorRow}`;
+    openRow(event.target.closest("[data-monitor-row]"));
+  });
+  tbody.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.target.closest("button")) return;
+    event.preventDefault();
+    openRow(event.target.closest("[data-monitor-row]"));
   });
   const search = $("#monitor-search");
   const filter = $("#monitor-type-filter");
@@ -634,7 +677,7 @@ function monitorForm(monitor) {
     </div>
     <div data-type-section="push">
       <div class="form-grid">
-        <div class="field span-2"><label for="monitor-grace">Heartbeat grace period (seconds)</label><input class="input" id="monitor-grace" name="push_grace_seconds" type="number" min="0" max="86400" value="${esc(m.push_grace_seconds || 60)}"><span class="field-hint">${isEdit && m.push_url ? `Send heartbeats to <span class="inline-code">${esc(m.push_url)}</span>` : "A unique heartbeat URL is generated after saving."}</span></div>
+        <div class="field span-2"><label for="monitor-grace">Heartbeat grace period (seconds)</label><input class="input" id="monitor-grace" name="push_grace_seconds" type="number" min="0" max="86400" value="${esc(m.push_grace_seconds ?? 60)}"><span class="field-hint">${isEdit && m.push_url ? `Send heartbeats to <span class="inline-code">${esc(m.push_url)}</span>` : "A unique heartbeat URL is generated after saving."}</span></div>
       </div>
     </div>
     <div data-type-section="manual">
@@ -668,6 +711,12 @@ function openMonitorForm(monitor) {
     body: monitorForm(monitor),
     footer: `<button class="btn btn-ghost" type="button" data-close-dialog>Cancel</button><button class="btn btn-primary" type="submit" form="monitor-form" id="monitor-save">${isEdit ? "Save changes" : "Create monitor"}</button>`,
     onOpen() {
+      const errorBox = $("#modal-form-error");
+      if (errorBox) {
+        errorBox.setAttribute("role", "alert");
+        errorBox.setAttribute("tabindex", "-1");
+        $("#admin-dialog-body").prepend(errorBox);
+      }
       const form = $("#monitor-form");
       const type = $("#monitor-type");
       const applyType = () => {
@@ -702,12 +751,15 @@ function openMonitorForm(monitor) {
           } else {
             toast(isEdit ? "Monitor updated." : "Monitor created.");
           }
-          if (state.view === "monitors") await loadMonitors();
-          else if (state.view === "monitor-detail") await loadMonitorDetail(state.detailMonitorId);
-          else await refreshView();
+          try {
+            if (state.view === "monitors") await loadMonitors();
+            else if (state.view === "monitor-detail") await loadMonitorDetail(state.detailMonitorId);
+            else await refreshView();
+          } catch (refreshError) {
+            toast(refreshError.message, "error");
+          }
         } catch (error) {
-          errorBox.textContent = error.message;
-          errorBox.hidden = false;
+          modalError(error.message);
           save.disabled = false;
         }
       });
@@ -738,7 +790,10 @@ function buildMonitorPayload(form) {
     notification_ids: data.getAll("notification_ids").map(Number),
   };
   if (type === "manual") payload.manual_status = value("manual_status");
-  if (type === "push") payload.push_grace_seconds = Number(value("push_grace_seconds")) || 60;
+  if (type === "push") {
+    const grace = value("push_grace_seconds").trim();
+    payload.push_grace_seconds = grace === "" ? 60 : Number(grace);
+  }
   if (type === "tcp") {
     payload.hostname = value("hostname_tcp");
     payload.port = Number(value("port_tcp")) || null;
@@ -876,8 +931,8 @@ function uptimeBars(history) {
 function responseChart(series) {
   const all = Array.isArray(series) ? series : [];
   const points = all
-    .map((entry) => ({ ...entry, value: Number(entry.response_ms) }))
-    .filter((entry) => Number.isFinite(entry.value));
+    .map((entry, index) => ({ ...entry, index, value: Number(entry.response_ms) }))
+    .filter((entry) => entry.response_ms !== null && entry.response_ms !== undefined && !entry.in_maintenance && Number.isFinite(entry.value));
   if (points.length < 2) {
     return `<div class="empty-panel"><strong>Not enough samples</strong>Response time will chart after two completed checks.</div>`;
   }
@@ -887,16 +942,15 @@ function responseChart(series) {
   const bottom = 158;
   const peak = Math.max(...points.map((point) => point.value), 1);
   const scale = peak * 1.14;
-  const stepX = (width - 28) / (points.length - 1);
-  const coords = points.map((point, index) => [
-    14 + index * stepX,
+  const allStep = all.length > 1 ? (width - 28) / (all.length - 1) : 0;
+  const coords = points.map((point) => [
+    14 + point.index * allStep,
     top + (1 - point.value / scale) * (bottom - top),
   ]);
   const line = coords
     .map(([x, y], index) => `${index ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`)
     .join(" ");
   const area = `${line} L${coords[coords.length - 1][0].toFixed(1)} ${bottom} L${coords[0][0].toFixed(1)} ${bottom} Z`;
-  const allStep = all.length > 1 ? (width - 28) / (all.length - 1) : 0;
   const ticks = all
     .map((entry, index) => {
       if (!entry.status || entry.status === "up" || entry.in_maintenance) return "";
@@ -931,7 +985,7 @@ function checkRow(check) {
   const tone = check.in_maintenance ? "maintenance" : statusClass(check.status);
   const label = check.in_maintenance ? "Maintenance" : STATUS_LABELS[check.status] || check.status;
   return `<tr>
-    <td><span class="status-cell"><span class="status-dot status-${tone}"></span>${esc(label)}</span></td>
+    <td><span class="status-cell"><span class="status-dot status-${tone}"></span>${esc(label)}</span><span class="check-message-sub">${esc(check.message || "")}</span></td>
     <td class="table-num">${esc(fmtMs(check.response_ms))}</td>
     <td class="table-num muted">${esc(check.status_code ?? "—")}</td>
     <td><div class="check-message" title="${esc(check.message || "")}">${esc(check.message || "—")}</div></td>
@@ -959,9 +1013,17 @@ function monitorDetailRows(data) {
     detailRow("Timeout", esc(`${Number(monitor.timeout_seconds)}s`)),
     detailRow("Retries", esc(retries)),
   ];
+  if (monitor.slow_threshold_ms) {
+    rows.push(detailRow("Slow threshold", `<span class="mono">${esc(fmtMs(monitor.slow_threshold_ms))}</span>`));
+  }
   if (monitor.type === "http" || monitor.type === "keyword") {
     rows.push(detailRow("Method", esc(monitor.method)));
     rows.push(detailRow("Accepted codes", `<span class="mono">${esc(monitor.accepted_status_codes)}</span>`));
+    rows.push(detailRow("Follow redirects", monitor.follow_redirects ? "Yes" : "No"));
+    rows.push(detailRow("Ignore TLS errors", monitor.ignore_tls ? "Yes" : "No"));
+    rows.push(detailRow("TLS warning", esc(`${monitor.ssl_warning_days} days`)));
+    rows.push(detailRow("Custom headers", (monitor.headers_json || "").trim() ? "Yes" : "No"));
+    rows.push(detailRow("Request body", (monitor.body || "").trim() ? "Yes" : "No"));
     const ssl = monitor.ssl_expiry
       ? `${fmtDate(monitor.ssl_expiry, false)}${
           typeof data.ssl_days_left === "number"
@@ -970,6 +1032,15 @@ function monitorDetailRows(data) {
         }`
       : "Not tracked";
     rows.push(detailRow("TLS expiry", esc(ssl)));
+  }
+  if (monitor.type === "keyword") {
+    rows.push(detailRow("Keyword", `<span class="mono detail-break">${esc(monitor.keyword || "—")}</span>`));
+    rows.push(detailRow("Match", esc(monitor.keyword_type === "not_contains" ? "Does not contain" : "Contains")));
+    rows.push(detailRow("Case sensitive", monitor.keyword_case_sensitive ? "Yes" : "No"));
+  }
+  if (monitor.type === "dns") {
+    rows.push(detailRow("Record type", `<span class="mono">${esc(monitor.dns_record_type)}</span>`));
+    rows.push(detailRow("Resolver", `<span class="mono detail-break">${esc(monitor.dns_resolver || "System default")}</span>`));
   }
   if (monitor.type === "gamedig") {
     rows.push(detailRow("Game", `<span class="mono">${esc(monitor.game_key || "—")}</span>`));
@@ -1020,9 +1091,18 @@ function renderMonitorDetail(data) {
   const status = monitorStatus(monitor);
   const uptime = data.uptime || {};
   const checks = data.checks || [];
+  const recentChecks = checks.slice(0, 60);
   const incidents = data.incidents || [];
-  const up = checks.filter((check) => check.status === "up" && !check.in_maintenance).length;
-  const down = checks.filter((check) => check.status !== "up" && !check.in_maintenance).length;
+  const up = recentChecks.filter((check) => check.status === "up" && !check.in_maintenance).length;
+  const degraded = recentChecks.filter((check) => check.status === "degraded" && !check.in_maintenance).length;
+  const down = recentChecks.filter((check) => check.status === "down" && !check.in_maintenance).length;
+  const maintenance = recentChecks.filter((check) => check.in_maintenance).length;
+  const heartbeatCounts = [
+    `<span><span class="status-dot status-up"></span>${up} up</span>`,
+    degraded ? `<span><span class="status-dot status-degraded"></span>${degraded} degraded</span>` : "",
+    down ? `<span><span class="status-dot status-down"></span>${down} down</span>` : "",
+    maintenance ? `<span><span class="status-dot status-maintenance"></span>${maintenance} maintenance</span>` : "",
+  ].join("");
   const canCheck = monitor.active && monitor.type !== "manual" && monitor.type !== "push";
   return `
     <div class="detail-crumbs">
@@ -1058,10 +1138,10 @@ function renderMonitorDetail(data) {
     </div>
     <div class="panel detail-heartbeat-panel">
       <div class="panel-head">
-        <div><h2>Heartbeats</h2><p>Latest ${checks.length > 60 ? 60 : checks.length} checks, oldest to newest.</p></div>
-        <div class="detail-heartbeat-count"><span class="status-dot status-up"></span>${up} up <span class="status-dot status-down"></span>${down} down</div>
+        <div><h2>Heartbeats</h2><p>Latest ${recentChecks.length} checks, oldest to newest.</p></div>
+        <div class="detail-heartbeat-count">${heartbeatCounts}</div>
       </div>
-      <div class="panel-body">${heartbeatStrip(checks, monitor)}</div>
+      <div class="panel-body">${heartbeatStrip(recentChecks, monitor)}</div>
     </div>
     <div class="detail-layout">
       <div class="detail-main">
@@ -1113,8 +1193,7 @@ function renderMonitorDetail(data) {
     </div>`;
 }
 
-async function loadMonitorDetail(id) {
-  const data = await api(`/api/admin/monitors/${id}/detail`);
+function applyMonitorDetail(data) {
   state.monitorDetail = data;
   const existing = state.monitors.find((monitor) => String(monitor.id) === String(data.monitor.id));
   if (existing) Object.assign(existing, data.monitor);
@@ -1125,16 +1204,75 @@ async function loadMonitorDetail(id) {
   bindMonitorDetail(data);
 }
 
+async function loadMonitorDetail(id) {
+  const requestId = ++state.detailRequestId;
+  const data = await api(`/api/admin/monitors/${id}/detail`);
+  if (
+    requestId !== state.detailRequestId ||
+    state.view !== "monitor-detail" ||
+    state.detailMonitorId !== id
+  ) {
+    return;
+  }
+  applyMonitorDetail(data);
+}
+
 function bindMonitorDetail(data) {
   const monitor = data.monitor;
-  const reload = () => loadMonitorDetail(monitor.id);
+  const reload = async () => {
+    try {
+      await loadMonitorDetail(monitor.id);
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  };
   const checkButton = $("[data-detail-check]");
   checkButton?.addEventListener("click", async () => {
     checkButton.disabled = true;
+    const beforeCheckId = data.checks?.[0]?.id ?? 0;
+    const beforeCheckedAt = monitor.last_checked_at;
+    const budget = Math.min(
+      180000,
+      Math.max(
+        8000,
+        Number(monitor.timeout_seconds) * 1000 +
+          (Number(monitor.retries) + 1) * Number(monitor.retry_interval_seconds) * 1000 +
+          5000,
+      ),
+    );
+    const deadline = Date.now() + budget;
+    const current = () =>
+      state.view === "monitor-detail" && state.detailMonitorId === monitor.id;
+    const poll = async () => {
+      if (!current()) return;
+      try {
+        const fresh = await api(`/api/admin/monitors/${monitor.id}/detail`);
+        if (!current()) return;
+        const newestCheck = fresh.checks?.[0]?.id ?? 0;
+        if (newestCheck > beforeCheckId || fresh.monitor.last_checked_at !== beforeCheckedAt) {
+          state.detailRequestId += 1;
+          applyMonitorDetail(fresh);
+          toast("Check finished.");
+          return;
+        }
+      } catch (error) {
+        if (current()) {
+          toast(error.message, "error");
+          checkButton.disabled = false;
+        }
+        return;
+      }
+      if (Date.now() < deadline) {
+        window.setTimeout(poll, 1500);
+      } else if (current()) {
+        checkButton.disabled = false;
+        toast("The check is still running. Refresh for the result.");
+      }
+    };
     try {
       await api(`/api/admin/monitors/${monitor.id}/check`, { method: "POST" });
       toast("Check queued.");
-      window.setTimeout(reload, 1300);
+      window.setTimeout(poll, 1000);
     } catch (error) {
       toast(error.message, "error");
       checkButton.disabled = false;
@@ -1160,20 +1298,32 @@ function bindMonitorDetail(data) {
     try {
       await api(`/api/admin/monitors/${monitor.id}`, { method: "DELETE" });
       toast("Monitor deleted.");
-      window.location.hash = "#/monitors";
+      history.replaceState(null, "", "#/monitors");
+      await route(true);
     } catch (error) {
       toast(error.message, "error");
     }
   });
   $("[data-more-checks]")?.addEventListener("click", async (event) => {
     const button = event.currentTarget;
-    const checks = state.monitorDetail?.checks || [];
+    const owner = state.monitorDetail;
+    const requestId = state.detailRequestId;
+    const checks = owner?.checks || [];
     if (!checks.length) return;
     button.disabled = true;
     try {
       const result = await api(
         `/api/admin/monitors/${monitor.id}/checks?before=${checks[checks.length - 1].id}&limit=50`,
       );
+      if (
+        requestId !== state.detailRequestId ||
+        state.view !== "monitor-detail" ||
+        state.detailMonitorId !== monitor.id ||
+        state.monitorDetail !== owner ||
+        !$("#detail-checks-body")
+      ) {
+        return;
+      }
       state.monitorDetail.checks.push(...result.checks);
       state.monitorDetail.has_more_checks = result.has_more;
       $("#detail-checks-body").insertAdjacentHTML("beforeend", result.checks.map(checkRow).join(""));
@@ -1186,8 +1336,10 @@ function bindMonitorDetail(data) {
         button.disabled = false;
       }
     } catch (error) {
-      toast(error.message, "error");
-      button.disabled = false;
+      if (state.view === "monitor-detail" && state.detailMonitorId === monitor.id) {
+        toast(error.message, "error");
+        button.disabled = false;
+      }
     }
   });
 }
@@ -1691,6 +1843,48 @@ async function loadStatusPage() {
   bindStatusPage();
 }
 
+function logoPreviewInner(url) {
+  return url ? `<img src="${esc(url)}" alt="">` : PULSE_MARK;
+}
+
+function updateLogoPreview() {
+  const preview = $("#page-logo-preview");
+  if (!preview) return;
+  preview.innerHTML = logoPreviewInner($("#page-logo")?.value.trim() || "");
+}
+
+function updateLogoRemove() {
+  const button = $("#page-logo-remove");
+  if (button) button.hidden = state.statusPage.logo_url !== "/brand/logo";
+}
+
+function setStatusPageLogo(url) {
+  state.statusPage.logo_url = url;
+  const input = $("#page-logo");
+  if (input) input.value = url;
+  updateLogoPreview();
+  updateLogoRemove();
+}
+
+async function logoRequest(path, options = {}) {
+  const response = await fetch(path, {
+    method: options.method || "GET",
+    headers: {
+      "X-CSRF-Token": state.csrf,
+      ...(options.headers || {}),
+    },
+    body: options.body,
+    cache: "no-store",
+  });
+  if (response.status === 401) {
+    window.location.href = "/login?next=/admin";
+    throw new Error("Session expired.");
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
+  return data;
+}
+
 function renderStatusPage() {
   const page = state.statusPage;
   return `<div class="page-head"><div><h1>Status page</h1><p>${esc(TITLES["status-page"][1])}</p></div><div class="page-actions"><a class="btn btn-ghost btn-sm" href="/" target="_blank" rel="noopener">${icon("external")} Open page</a></div></div>
@@ -1700,7 +1894,21 @@ function renderStatusPage() {
           <div class="field"><label for="page-title">Title</label><input class="input" id="page-title" name="title" value="${esc(page.title)}" required></div>
           <div class="field"><label for="page-accent">Accent colour</label><div style="display:flex;gap:8px"><input type="color" id="page-accent-picker" value="${esc(page.accent)}" style="width:42px;height:40px;border:1px solid var(--border);border-radius:9px;background:var(--card);padding:3px"><input class="input" id="page-accent" name="accent" value="${esc(page.accent)}" pattern="#[0-9a-fA-F]{6}"></div></div>
           <div class="field span-2"><label for="page-description">Description</label><input class="input" id="page-description" name="description" value="${esc(page.description)}"></div>
-          <div class="field span-2"><label for="page-logo">Logo URL (optional)</label><input class="input" id="page-logo" name="logo_url" value="${esc(page.logo_url)}" placeholder="https://example.com/logo.svg"><span class="field-hint">Leave blank to use the Pulse mark.</span></div>
+          <div class="field span-2"><label for="page-logo">Logo</label>
+            <div class="logo-uploader">
+              <span class="logo-preview" id="page-logo-preview" aria-hidden="true">${logoPreviewInner(page.logo_url)}</span>
+              <div class="logo-uploader-copy">
+                <div class="logo-uploader-actions">
+                  <button class="btn btn-ghost btn-sm" type="button" id="page-logo-upload">Upload image</button>
+                  <input class="sr-only" type="file" id="page-logo-file" accept="image/png,image/jpeg,image/gif,image/webp" tabindex="-1">
+                  <button class="btn btn-ghost btn-sm" type="button" id="page-logo-remove" ${page.logo_url === "/brand/logo" ? "" : "hidden"}>Remove uploaded logo</button>
+                </div>
+                <span class="field-hint">PNG, JPEG, GIF or WebP up to 1 MiB. Uploads are stored in the database.</span>
+                <input class="input" id="page-logo" name="logo_url" value="${esc(page.logo_url)}" placeholder="https://example.com/logo.svg">
+                <span class="field-hint">Leave blank to use the Pulse mark. You can also paste an HTTPS or data:image URL.</span>
+              </div>
+            </div>
+          </div>
           <div class="field"><label for="page-theme">Default theme</label><select class="select" id="page-theme" name="theme">${["system", "light", "dark"].map((value) => `<option value="${value}" ${page.theme === value ? "selected" : ""}>${value[0].toUpperCase() + value.slice(1)}</option>`).join("")}</select></div>
           <div class="field span-2"><label for="page-footer">Footer text</label><input class="input" id="page-footer" name="footer_text" value="${esc(page.footer_text)}" placeholder="Copyright © 2026 Acme"></div>
         </div>
@@ -1738,6 +1946,44 @@ function bindStatusPage() {
   $("#page-accent")?.addEventListener("input", (event) => {
     if (/^#[0-9a-fA-F]{6}$/.test(event.target.value)) $("#page-accent-picker").value = event.target.value;
   });
+  $("#page-logo")?.addEventListener("input", updateLogoPreview);
+  $("#page-logo-upload")?.addEventListener("click", () => $("#page-logo-file")?.click());
+  $("#page-logo-file")?.addEventListener("change", async (event) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      if (!LOGO_TYPES.includes(file.type)) throw new Error("Choose a PNG, JPEG, GIF or WebP image.");
+      if (!file.size) throw new Error("That image file is empty.");
+      if (file.size > MAX_LOGO_BYTES) throw new Error("Logo images must be 1 MiB or smaller.");
+      const data = await logoRequest("/api/admin/status-page/logo", {
+        method: "POST",
+        headers: { "Content-Type": file.type },
+        body: file,
+      });
+      state.statusPage = data.status_page;
+      setStatusPageLogo(data.logo_url || data.status_page.logo_url || "/brand/logo");
+      toast("Logo uploaded.");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      input.value = "";
+    }
+  });
+  $("#page-logo-remove")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const data = await logoRequest("/api/admin/status-page/logo", { method: "DELETE" });
+      state.statusPage = data.status_page;
+      setStatusPageLogo(data.status_page.logo_url || "");
+      toast("Uploaded logo removed.");
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  });
   $("#add-footer-link")?.addEventListener("click", () => {
     syncFooterLinksFromDom();
     state.statusPage.footer_links.push({ label: "", url: "" });
@@ -1770,6 +2016,7 @@ function bindStatusPage() {
       };
       const result = await api("/api/admin/status-page", { method: "PUT", body: payload });
       state.statusPage = result.status_page;
+      setStatusPageLogo(result.status_page.logo_url || "");
       toast("Status page saved.");
       save.disabled = false;
     } catch (error) {
@@ -1793,7 +2040,7 @@ function syncFooterLinksFromDom() {
 function renderFooterLinks() {
   const root = $("#footer-links");
   if (!root) return;
-  root.innerHTML = (state.statusPage.footer_links || []).map((link, index) => `<div class="group-editor-row" data-footer-link="${index}"><input class="input" data-link-label value="${esc(link.label)}" placeholder="Label"><input class="input" data-link-url value="${esc(link.url)}" placeholder="https://example.com"><button class="icon-button" type="button" data-remove-footer-link="${index}" aria-label="Remove link">${icon("trash")}</button></div>`).join("") || `<p class="field-hint">No footer links. Add one for your website, panel or support.</p>`;
+  root.innerHTML = (state.statusPage.footer_links || []).map((link, index) => `<div class="footer-link-row" data-footer-link="${index}"><input class="input" data-link-label value="${esc(link.label)}" placeholder="Label"><input class="input" data-link-url value="${esc(link.url)}" placeholder="https://example.com"><button class="icon-button" type="button" data-remove-footer-link="${index}" aria-label="Remove link">${icon("trash")}</button></div>`).join("") || `<p class="field-hint">No footer links. Add one for your website, panel or support.</p>`;
   $$("[data-remove-footer-link]").forEach((button) => button.addEventListener("click", () => {
     syncFooterLinksFromDom();
     state.statusPage.footer_links.splice(Number(button.dataset.removeFooterLink), 1);
@@ -2006,7 +2253,9 @@ function setupShell() {
     dialog.addEventListener("click", (event) => {
       if (event.target === dialog) closeModal();
     });
-    dialog.addEventListener("close", () => document.body.classList.remove("no-scroll"));
+    dialog.addEventListener("close", () => {
+      if (!dialog.open) document.body.classList.remove("no-scroll");
+    });
   });
   document.addEventListener("click", (event) => {
     const close = event.target.closest("[data-close-dialog]");

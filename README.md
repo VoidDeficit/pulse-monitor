@@ -16,12 +16,13 @@ Long monitor forms scroll inside the dialog while the action footer stays visibl
 
 - **Monitor types** — HTTP(S), keyword, TCP port, UDP ping, ICMP ping, DNS, GameDig game-server queries, push heartbeats and manual components.
 - **Uptime that adds up** — 24h, 7d, 30d and 90-day uptime, daily history bars and response-time graphs.
-- **Monitor drill-down** — click any monitor for heartbeats, a 24-hour response chart, recent checks and paging history, linked incidents and its full configuration.
+- **Monitor drill-down** — click any monitor for heartbeats, a 24-hour response chart, recent checks and paging history, linked incidents and its configuration snapshot.
 - **Automatic incidents** — failures create incidents after the configured retries; recovery resolves them.
 - **Planned maintenance** — suppress noise during a window, show it publicly and post updates.
 - **Notifications** — Discord, Slack, Telegram, ntfy, SMTP email and generic JSON webhooks.
 - **Status page subscribers** — visitors can subscribe by email; an SMTP integration can deliver incident updates to them.
 - **A status page that looks like a product** — glass header, service groups, 90-day bars, incident timeline, keyboard-friendly drawers, light/dark theme, responsive layout.
+- **Brand logo uploads** — PNG, JPEG, GIF or WebP up to 1 MiB, stored in SQLite so database backups include it; external HTTPS or data-image URLs still work.
 - **Public plumbing** — RSS and JSON feeds, SVG badges, health endpoint, manifest, canonical metadata.
 - **One-click backup** — download a consistent SQLite snapshot of the entire instance.
 - **Secure console** — first-run setup, Argon2id password hashing, server-side sessions, CSRF protection, rate-limited login and security headers.
@@ -133,6 +134,7 @@ Notifications are delivered asynchronously. Failures are stored on the integrati
 | `GET /` | Public status page. |
 | `GET /history` | Incident and maintenance history. |
 | `GET /maintenance` | Maintenance-only history. |
+| `GET /brand/logo` | Uploaded brand logo bytes, with ETag revalidation; 404 when none is uploaded. |
 | `GET /api/status` | JSON snapshot used by the live status page. |
 | `GET /api/monitors/{id}` | Monitor detail, recent checks and 90-day history. |
 | `GET /api/incidents/{id}` | Incident and updates. |

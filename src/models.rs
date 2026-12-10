@@ -221,6 +221,15 @@ pub struct Subscriber {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, FromRow)]
+pub struct BrandLogo {
+    pub id: i64,
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+    pub etag: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusCounts {
     pub total: i64,
@@ -483,7 +492,7 @@ pub struct NotificationPayload {
     pub monitor_ids: Option<Vec<i64>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct StatusPagePayload {
     pub title: Option<String>,
     pub description: Option<String>,

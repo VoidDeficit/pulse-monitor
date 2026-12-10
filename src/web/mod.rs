@@ -269,6 +269,10 @@ pub fn router(state: AppState) -> Router {
             get(api_admin::get_status_page).put(api_admin::update_status_page),
         )
         .route(
+            "/status-page/logo",
+            post(api_admin::upload_brand_logo).delete(api_admin::delete_brand_logo),
+        )
+        .route(
             "/settings",
             get(api_admin::get_settings).put(api_admin::update_settings),
         )
@@ -299,6 +303,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/maintenance/{id}", get(api_public::maintenance_detail))
         .route("/api/history", get(api_public::history))
         .route("/api/subscribe", post(api_public::subscribe))
+        .route("/brand/logo", get(api_public::brand_logo))
         .route(
             "/api/push/{token}",
             get(api_public::push).post(api_public::push),

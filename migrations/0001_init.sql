@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS checks (
     in_maintenance INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_checks_monitor_time ON checks(monitor_id, checked_at);
+CREATE INDEX IF NOT EXISTS idx_checks_monitor_id ON checks(monitor_id, id);
 CREATE INDEX IF NOT EXISTS idx_checks_time ON checks(checked_at);
 CREATE INDEX IF NOT EXISTS idx_checks_uptime ON checks(checked_at, in_maintenance, monitor_id, status);
 
@@ -136,6 +137,7 @@ CREATE TABLE IF NOT EXISTS incident_monitors (
     monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
     PRIMARY KEY (incident_id, monitor_id)
 );
+CREATE INDEX IF NOT EXISTS idx_incident_monitors_monitor ON incident_monitors(monitor_id, incident_id);
 
 CREATE TABLE IF NOT EXISTS maintenance (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -202,4 +204,12 @@ CREATE TABLE IF NOT EXISTS subscribers (
     token TEXT NOT NULL UNIQUE,
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS brand_logo (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    content_type TEXT NOT NULL,
+    bytes BLOB NOT NULL,
+    etag TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );

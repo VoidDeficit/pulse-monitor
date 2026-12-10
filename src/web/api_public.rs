@@ -1,4 +1,5 @@
 use axum::Json;
+use axum::body::Body;
 use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
@@ -44,6 +45,49 @@ pub async fn status(State(state): State<AppState>) -> Result<Response, ApiError>
     let mut response = Json(snapshot).into_response();
     no_store(&mut response);
     Ok(response)
+}
+
+pub async fn brand_logo(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Some(logo) = state.store.brand_logo().await? else {
+        return Err(ApiError::not_found("No logo has been uploaded."));
+    };
+    let etag = format!("\"{}\"", logo.etag);
+    let cache_control = "public, max-age=0, must-revalidate";
+    let not_modified = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| if_none_match(value, &logo.etag));
+    if not_modified {
+        return Ok(Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, etag)
+            .header(header::CACHE_CONTROL, cache_control)
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .body(Body::empty())?);
+    }
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, logo.content_type)
+        .header(header::CONTENT_LENGTH, logo.bytes.len().to_string())
+        .header(header::ETAG, etag)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, cache_control)
+        .body(Body::from(logo.bytes))?)
+}
+
+fn if_none_match(value: &str, etag: &str) -> bool {
+    let quoted = format!("\"{etag}\"");
+    value.split(',').map(str::trim).any(|candidate| {
+        candidate == "*"
+            || candidate == etag
+            || candidate == quoted
+            || candidate
+                .strip_prefix("W/")
+                .is_some_and(|weak| weak == etag || weak == quoted)
+    })
 }
 
 pub async fn monitor_detail(
@@ -160,7 +204,7 @@ pub async fn unsubscribe_page(
         "page_title": if success { format!("Unsubscribed · {}", config.title) } else { format!("Link not found · {}", config.title) },
         "page_description": "Manage your status page subscription.",
         "nonce": nonce.0,
-        "asset_version": env!("CARGO_PKG_VERSION"),
+        "asset_version": crate::web::assets::version(),
         "accent": config.accent,
         "accent_fg": crate::util::contrast_fg(&config.accent),
         "theme_color": "#fafafa",

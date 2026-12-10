@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
+use base64::Engine;
 use http_body_util::BodyExt;
 use pulse_monitor::config::Config;
 use pulse_monitor::models::{MonitorPayload, StatusPagePayload};
@@ -32,6 +33,7 @@ fn config(data_dir: PathBuf) -> Config {
 async fn public_and_admin_flow() {
     let dir = tempfile::tempdir().unwrap();
     let config = config(dir.path().to_path_buf());
+    let restart_config = config.clone();
     let pool = pulse_monitor::db::connect(&config).await.unwrap();
     let store = Store::new(pool);
     store.ensure_default_group().await.unwrap();
@@ -194,6 +196,19 @@ async fn public_and_admin_flow() {
         .clone()
         .oneshot(
             Request::builder()
+                .uri("/api/admin/monitors/999999/checks")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
                 .uri("/api/status")
                 .body(Body::empty())
                 .unwrap(),
@@ -236,6 +251,280 @@ async fn public_and_admin_flow() {
     assert!(existed);
     assert!(store.unsubscribe(&subscriber.token).await.unwrap());
     assert_eq!(store.active_subscriber_emails().await.unwrap().len(), 0);
+
+    let png = base64::engine::general_purpose::STANDARD
+        .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        .unwrap();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/admin/status-page/logo")
+                .header(header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .header(header::CONTENT_TYPE, "image/png")
+                .body(Body::from(png.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let uploaded: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(uploaded["logo_url"], "/brand/logo");
+    assert_eq!(uploaded["status_page"]["logo_url"], "/brand/logo");
+    let page = store.status_page().await.unwrap();
+    assert_eq!(page.logo_url, "/brand/logo");
+    let stored = store.brand_logo().await.unwrap().unwrap();
+    assert_eq!(stored.content_type, "image/png");
+    assert_eq!(stored.bytes, png);
+    let restarted = Store::new(pulse_monitor::db::connect(&restart_config).await.unwrap());
+    assert_eq!(restarted.brand_logo().await.unwrap().unwrap().bytes, png);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/brand/logo")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/png"
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        png.len().to_string()
+    );
+    let etag = response
+        .headers()
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(etag, format!("\"{}\"", stored.etag));
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.as_ref(), png.as_slice());
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/brand/logo")
+                .header(header::IF_NONE_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        etag
+    );
+
+    let mut oversized = png.clone();
+    oversized.resize(1024 * 1024 + 1, 0);
+    for (declared, payload) in [
+        ("image/png", b"<html>not an image</html>".to_vec()),
+        ("image/jpeg", png.clone()),
+        ("image/png", Vec::new()),
+        ("image/png", oversized),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/admin/status-page/logo")
+                    .header(header::COOKIE, &cookie)
+                    .header("x-csrf-token", &csrf)
+                    .header(header::CONTENT_TYPE, declared)
+                    .body(Body::from(payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/admin/status-page/logo")
+                .header(header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let deleted: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(deleted["status_page"]["logo_url"], "");
+    assert!(store.brand_logo().await.unwrap().is_none());
+    assert_eq!(store.status_page().await.unwrap().logo_url, "");
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/brand/logo")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/admin/status-page")
+                .header(header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"logo_url":"https://example.com/logo.png"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let page = store.status_page().await.unwrap();
+    assert_eq!(page.logo_url, "https://example.com/logo.png");
+    let response = app
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(html.contains("https:&#x2f;&#x2f;example.com&#x2f;logo.png"));
+
+    for index in 0..105 {
+        let checked_at = (chrono::Utc::now() - chrono::Duration::seconds(105 - index))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        store
+            .save_check(
+                monitor_id,
+                "up",
+                Some(12.5),
+                Some(200),
+                "HTTP 200",
+                Some(&checked_at),
+                false,
+            )
+            .await
+            .unwrap();
+    }
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/admin/monitors/{monitor_id}/detail"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let detail: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(detail["checks"].as_array().unwrap().len(), 100);
+    assert_eq!(detail["has_more_checks"], true);
+
+    let first = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/admin/monitors/{monitor_id}/checks?limit=50"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let body = first.into_body().collect().await.unwrap().to_bytes();
+    let first_page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let first_checks = first_page["checks"].as_array().unwrap();
+    assert_eq!(first_checks.len(), 50);
+    assert_eq!(first_page["has_more"], true);
+    let first_ids: Vec<i64> = first_checks
+        .iter()
+        .map(|check| check["id"].as_i64().unwrap())
+        .collect();
+    assert!(first_ids.windows(2).all(|pair| pair[0] > pair[1]));
+
+    let second = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/admin/monitors/{monitor_id}/checks?limit=50&before={}",
+                    first_ids[49]
+                ))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.status(), StatusCode::OK);
+    let body = second.into_body().collect().await.unwrap().to_bytes();
+    let second_page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let second_checks = second_page["checks"].as_array().unwrap();
+    assert_eq!(second_checks.len(), 50);
+    assert_eq!(second_page["has_more"], true);
+    let second_ids: Vec<i64> = second_checks
+        .iter()
+        .map(|check| check["id"].as_i64().unwrap())
+        .collect();
+    assert!(first_ids.iter().all(|id| !second_ids.contains(id)));
+
+    let third = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/admin/monitors/{monitor_id}/checks?limit=50&before={}",
+                    second_ids[49]
+                ))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(third.status(), StatusCode::OK);
+    let body = third.into_body().collect().await.unwrap().to_bytes();
+    let third_page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(third_page["checks"].as_array().unwrap().len(), 5);
+    assert_eq!(third_page["has_more"], false);
 }
 
 #[tokio::test]
@@ -335,4 +624,67 @@ async fn rejects_unknown_gamedig_game() {
     .unwrap();
     let error = store.create_monitor(payload).await.unwrap_err();
     assert!(error.to_string().contains("Unknown GameDig game"));
+}
+
+#[tokio::test]
+async fn history_window_and_pagination_keep_the_newest_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path().to_path_buf());
+    let pool = pulse_monitor::db::connect(&config).await.unwrap();
+    let store = Store::new(pool);
+    let payload: MonitorPayload = serde_json::from_value(serde_json::json!({
+        "name": "High frequency",
+        "type": "manual",
+        "manual_status": "up",
+        "interval_seconds": 10,
+        "active": true
+    }))
+    .unwrap();
+    let monitor = store.create_monitor(payload).await.unwrap();
+    let base = chrono::Utc::now() - chrono::Duration::seconds(5200);
+    let since = (base - chrono::Duration::seconds(1))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let mut tx = store.pool.begin().await.unwrap();
+    for index in 0..5100 {
+        let checked_at = (base + chrono::Duration::seconds(index))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        sqlx::query(
+            "INSERT INTO checks(monitor_id, status, response_ms, status_code, message, checked_at, in_maintenance) \
+             VALUES(?, 'up', 10.0, 200, 'ok', ?, 0)",
+        )
+        .bind(monitor.id)
+        .bind(checked_at)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    let newest = store.checks_since(monitor.id, &since, 5000).await.unwrap();
+    assert_eq!(newest.len(), 5000);
+    assert_eq!(
+        newest[0].checked_at,
+        (base + chrono::Duration::seconds(100))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string()
+    );
+    assert_eq!(
+        newest[4999].checked_at,
+        (base + chrono::Duration::seconds(5099))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string()
+    );
+
+    let first_page = store.checks_page(monitor.id, None, 100).await.unwrap();
+    assert_eq!(first_page.len(), 101);
+    assert_eq!(first_page[0].id, 5100);
+    assert_eq!(first_page[100].id, 5000);
+    let second_page = store
+        .checks_page(monitor.id, Some(first_page[99].id), 100)
+        .await
+        .unwrap();
+    assert_eq!(second_page[0].id, 5000);
+    assert!(second_page.iter().all(|check| check.id < first_page[99].id));
 }

@@ -289,8 +289,11 @@ function monitorDialogContent(detail) {
     ${monitor.type === "push" ? `<div class="muted-box" style="margin-top:18px">This is a passive monitor. It stays up while heartbeats arrive at least every ${esc(fmtDuration(monitor.interval_seconds || 60))}.</div>` : ""}
     <div class="detail-section">
       <h4>90-day uptime <span>${esc(fmtPct(uptime))}</span></h4>
-      <div class="detail-bars" aria-hidden="true">
-        ${history.map((bar) => `<span class="bar ${barClass(bar.percentage)}" data-date="${esc(bar.date)}" data-uptime="${bar.percentage === null ? "" : bar.percentage}" data-count="${bar.count || 0}" data-response="${bar.avg_response_ms === null ? "" : bar.avg_response_ms}"></span>`).join("")}
+      <div class="detail-bars" role="img" aria-label="90-day uptime ${esc(fmtPct(uptime))}">
+        ${history.map((bar) => {
+          const barTitle = `${bar.date} · ${bar.percentage === null ? "No data" : fmtPct(bar.percentage)} uptime`;
+          return `<span class="bar ${barClass(bar.percentage)}" data-date="${esc(bar.date)}" data-day-uptime="${bar.percentage === null ? "" : bar.percentage}" data-count="${bar.count || 0}" data-day-response="${bar.avg_response_ms === null ? "" : bar.avg_response_ms}" title="${esc(barTitle)}"></span>`;
+        }).join("")}
       </div>
       <div class="bars-scale"><span>90 days ago</span><span>Today</span></div>
     </div>
@@ -595,11 +598,15 @@ function setupSettingsPopover() {
   if (!wrap || !toggle || !popover) return;
   let showTimer = 0;
   let hideTimer = 0;
+  let openFrame = 0;
 
-  function applyTheme(choice) {
+  function applyTheme(choice, persist = false) {
     const dark = choice === "dark" || (choice === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.classList.toggle("dark", dark);
-    try { localStorage.setItem("pulse-theme", choice); } catch (error) {}
+    if (persist) {
+      try { localStorage.setItem("pulse-theme", choice); } catch (error) {}
+    }
+    current = choice;
     $$("[data-theme-choice]", popover).forEach((button) => {
       const active = button.dataset.themeChoice === choice;
       button.classList.toggle("active", active);
@@ -611,15 +618,24 @@ function setupSettingsPopover() {
   try { current = localStorage.getItem("pulse-theme") || document.body.dataset.defaultTheme || "system"; } catch (error) {}
   if (!["light", "dark", "system"].includes(current)) current = "system";
   applyTheme(current);
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => {
+    if (current === "system") applyTheme("system");
+  });
 
   function open() {
+    clearTimeout(showTimer);
     clearTimeout(hideTimer);
     popover.hidden = false;
-    requestAnimationFrame(() => popover.classList.add("open"));
+    const frame = ++openFrame;
+    requestAnimationFrame(() => {
+      if (frame === openFrame && !popover.hidden) popover.classList.add("open");
+    });
     toggle.setAttribute("aria-expanded", "true");
   }
 
   function close() {
+    clearTimeout(showTimer);
+    openFrame += 1;
     popover.classList.remove("open");
     toggle.setAttribute("aria-expanded", "false");
     hideTimer = window.setTimeout(() => {
@@ -628,6 +644,7 @@ function setupSettingsPopover() {
   }
 
   function togglePopover() {
+    clearTimeout(showTimer);
     if (popover.hidden || !popover.classList.contains("open")) open();
     else close();
   }
@@ -647,21 +664,22 @@ function setupSettingsPopover() {
     event.stopPropagation();
     togglePopover();
   });
-  popover.addEventListener("focusin", () => clearTimeout(hideTimer));
-  popover.addEventListener("focusout", (event) => {
+  wrap.addEventListener("focusin", () => clearTimeout(hideTimer));
+  wrap.addEventListener("focusout", (event) => {
     if (!wrap.contains(event.relatedTarget)) close();
   });
   document.addEventListener("click", (event) => {
     if (!wrap.contains(event.target)) close();
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !popover.hidden) {
+    if (event.key !== "Escape" || !wrap.contains(document.activeElement)) return;
+    if (!popover.hidden) {
       close();
       toggle.focus();
     }
   });
   $$("[data-theme-choice]", popover).forEach((button) => {
-    button.addEventListener("click", () => applyTheme(button.dataset.themeChoice));
+    button.addEventListener("click", () => applyTheme(button.dataset.themeChoice, true));
   });
 }
 
@@ -672,9 +690,12 @@ function setupBarTooltips() {
   popover.className = "bar-popover";
   popover.setAttribute("role", "tooltip");
   popover.setAttribute("aria-hidden", "true");
+  const supportsPopover = typeof popover.showPopover === "function";
+  if (supportsPopover) popover.setAttribute("popover", "manual");
   document.body.appendChild(popover);
   let timer = 0;
   let activeBar = null;
+  let suppressClick = false;
 
   function statusFor(percentage) {
     if (percentage === null) return ["", "No data", "var(--pending)"];
@@ -691,11 +712,11 @@ function setupBarTooltips() {
   }
 
   function show(bar) {
-    const percentageRaw = bar.dataset.uptime;
+    const percentageRaw = bar.dataset.dayUptime;
     const percentage = percentageRaw === "" ? null : Number(percentageRaw);
     const [, label, color] = statusFor(percentage);
     const count = Number(bar.dataset.count || 0);
-    const response = bar.dataset.response;
+    const response = bar.dataset.dayResponse;
     popover.innerHTML = `
       <div class="bar-popover-head">
         <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/></svg>
@@ -709,6 +730,8 @@ function setupBarTooltips() {
         <span class="bar-popover-count">${count ? `${count} checks` : "No checks"}</span>
       </div>
       ${response && Number.isFinite(Number(response)) ? `<div class="bar-popover-response">Average response ${esc(fmtMs(Number(response)))}</div>` : ""}`;
+    popover.setAttribute("aria-hidden", "false");
+    if (supportsPopover && !popover.matches(":popover-open")) popover.showPopover();
     const rect = bar.getBoundingClientRect();
     const width = 252;
     const margin = 12;
@@ -729,6 +752,8 @@ function setupBarTooltips() {
     clearTimeout(timer);
     activeBar = null;
     popover.classList.remove("open");
+    popover.setAttribute("aria-hidden", "true");
+    if (supportsPopover && popover.matches(":popover-open")) popover.hidePopover();
   }
 
   document.addEventListener("pointerover", (event) => {
@@ -746,9 +771,37 @@ function setupBarTooltips() {
     if (activeBar === bar) hide();
     else clearTimeout(timer);
   });
-  document.addEventListener("scroll", hide, { passive: true });
+  document.addEventListener("scroll", hide, { passive: true, capture: true });
+  document.addEventListener("close", (event) => {
+    if (event.target instanceof HTMLDialogElement) hide();
+  }, true);
   window.addEventListener("resize", hide);
-  document.addEventListener("pointerdown", hide);
+  document.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "touch") {
+      const bar = event.target.closest(".bar[data-date]");
+      if (bar) {
+        event.preventDefault();
+        event.stopPropagation();
+        clearTimeout(timer);
+        show(bar);
+        suppressClick = true;
+        window.setTimeout(() => { suppressClick = false; }, 600);
+        return;
+      }
+    }
+    hide();
+  });
+  document.addEventListener("click", (event) => {
+    if (!suppressClick) return;
+    const bar = event.target.closest(".bar[data-date]");
+    if (!bar) return;
+    event.preventDefault();
+    event.stopPropagation();
+    suppressClick = false;
+  }, true);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") hide();
+  });
 }
 
 function setupMobileNav() {

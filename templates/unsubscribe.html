@@ -23,4 +23,9 @@
     </div>
   </main>
   {% include "partials/public_footer.html" %}
+  {% include "partials/public_dialogs.html" %}
+{% endblock %}
+
+{% block scripts %}
+  <script type="module" src="/static/public.js?v={{ asset_version }}"></script>
 {% endblock %}

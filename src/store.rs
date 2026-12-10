@@ -260,6 +260,41 @@ impl Store {
         Ok(config)
     }
 
+    pub async fn brand_logo(&self) -> anyhow::Result<Option<BrandLogo>> {
+        Ok(
+            sqlx::query_as::<_, BrandLogo>("SELECT * FROM brand_logo WHERE id = 1")
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn set_brand_logo(
+        &self,
+        content_type: &str,
+        bytes: &[u8],
+        etag: &str,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO brand_logo(id, content_type, bytes, etag, updated_at) VALUES(1, ?, ?, ?, ?) \
+             ON CONFLICT(id) DO UPDATE SET content_type = excluded.content_type, \
+             bytes = excluded.bytes, etag = excluded.etag, updated_at = excluded.updated_at",
+        )
+        .bind(content_type)
+        .bind(bytes)
+        .bind(etag)
+        .bind(now_iso())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn clear_brand_logo(&self) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM brand_logo WHERE id = 1")
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn app_settings(&self) -> anyhow::Result<AppSettings> {
         let stored = self.get_setting("app").await?;
         Ok(stored
@@ -1099,8 +1134,10 @@ impl Store {
         since: &str,
         limit: i64,
     ) -> anyhow::Result<Vec<Check>> {
+        // Keep the newest N checks in the window, but return them oldest-first for charting.
         Ok(sqlx::query_as::<_, Check>(
-            "SELECT * FROM checks WHERE monitor_id = ? AND checked_at >= ? ORDER BY checked_at ASC LIMIT ?",
+            "SELECT * FROM (SELECT * FROM checks WHERE monitor_id = ? AND checked_at >= ? \
+             ORDER BY checked_at DESC, id DESC LIMIT ?) ORDER BY checked_at ASC, id ASC",
         )
         .bind(monitor_id)
         .bind(since)

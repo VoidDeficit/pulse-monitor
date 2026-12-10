@@ -1,9 +1,11 @@
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::models::*;
 use crate::notifications::NotificationEvent;
@@ -195,7 +197,9 @@ pub async fn monitor_detail(
     let monitor_value = monitor_json(&state, &base, &monitor).await?;
     let now = chrono::Utc::now();
     let since_24h = crate::util::iso(&(now - chrono::Duration::hours(24)));
-    let checks = state.store.recent_checks(id, 100).await?;
+    let mut checks = state.store.checks_page(id, None, 100).await?;
+    let has_more_checks = checks.len() > 100;
+    checks.truncate(100);
     let raw_series = state.store.checks_since(id, &since_24h, 5000).await?;
     let step = ((raw_series.len() as f64) / 240.0).ceil().max(1.0) as usize;
     let mut series: Vec<Value> = raw_series
@@ -207,6 +211,7 @@ pub async fn monitor_detail(
                 "checked_at": check.checked_at,
                 "response_ms": check.response_ms,
                 "status": check.status,
+                "in_maintenance": check.in_maintenance,
             })
         })
         .collect();
@@ -221,6 +226,7 @@ pub async fn monitor_detail(
                 "checked_at": last.checked_at,
                 "response_ms": last.response_ms,
                 "status": last.status,
+                "in_maintenance": last.in_maintenance,
             }));
         }
     }
@@ -234,7 +240,7 @@ pub async fn monitor_detail(
     Ok(Json(json!({
         "monitor": monitor_value,
         "checks": checks,
-        "has_more_checks": checks.len() >= 100,
+        "has_more_checks": has_more_checks,
         "series": series,
         "history": history,
         "uptime": {
@@ -254,6 +260,9 @@ pub async fn monitor_checks(
     Path(id): Path<i64>,
     Query(query): Query<MonitorChecksQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    if state.store.monitor(id).await?.is_none() {
+        return Err(ApiError::not_found("Monitor not found."));
+    }
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let mut checks = state.store.checks_page(id, query.before, limit).await?;
     let has_more = checks.len() > limit as usize;
@@ -741,6 +750,107 @@ pub async fn update_status_page(
 ) -> Result<Json<Value>, ApiError> {
     let page = state.store.update_status_page(payload).await?;
     Ok(Json(json!({"status_page": page})))
+}
+
+const MAX_BRAND_LOGO_BYTES: usize = 1024 * 1024;
+
+pub async fn upload_brand_logo(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    if body.is_empty() {
+        return Err(ApiError::bad_request("The logo image is empty."));
+    }
+    if body.len() > MAX_BRAND_LOGO_BYTES {
+        return Err(ApiError::bad_request(
+            "Logo images must be 1 MiB or smaller.",
+        ));
+    }
+    let declared = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default();
+    let Some(content_type) = sniff_image_type(&body) else {
+        return Err(ApiError::bad_request(
+            "Logo must be a PNG, JPEG, GIF or WebP image.",
+        ));
+    };
+    if declared != content_type {
+        return Err(ApiError::bad_request(
+            "The image does not match its declared Content-Type.",
+        ));
+    }
+    let previous = state.store.brand_logo().await?;
+    let etag = hex::encode(Sha256::digest(&body));
+    state
+        .store
+        .set_brand_logo(content_type, &body, &etag)
+        .await?;
+    let payload = StatusPagePayload {
+        logo_url: Some("/brand/logo".to_string()),
+        ..Default::default()
+    };
+    let page = match state.store.update_status_page(payload).await {
+        Ok(page) => page,
+        Err(error) => {
+            restore_brand_logo(&state.store, previous).await;
+            return Err(error.into());
+        }
+    };
+    Ok(Json(json!({
+        "status_page": page,
+        "logo_url": "/brand/logo",
+    })))
+}
+
+pub async fn delete_brand_logo(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let previous = state.store.brand_logo().await?;
+    state.store.clear_brand_logo().await?;
+    let payload = StatusPagePayload {
+        logo_url: Some(String::new()),
+        ..Default::default()
+    };
+    let page = match state.store.update_status_page(payload).await {
+        Ok(page) => page,
+        Err(error) => {
+            restore_brand_logo(&state.store, previous).await;
+            return Err(error.into());
+        }
+    };
+    Ok(Json(json!({"status_page": page})))
+}
+
+async fn restore_brand_logo(store: &crate::store::Store, logo: Option<BrandLogo>) {
+    if let Some(logo) = logo {
+        let _ = store
+            .set_brand_logo(&logo.content_type, &logo.bytes, &logo.etag)
+            .await;
+    } else {
+        let _ = store.clear_brand_logo().await;
+    }
+}
+
+fn sniff_image_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
 }
 
 pub async fn get_settings(
