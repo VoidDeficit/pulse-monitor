@@ -1045,6 +1045,54 @@ impl Store {
         .await?)
     }
 
+    pub async fn checks_page(
+        &self,
+        monitor_id: i64,
+        before_id: Option<i64>,
+        limit: i64,
+    ) -> anyhow::Result<Vec<Check>> {
+        let limit = limit.clamp(1, 200);
+        let rows = match before_id {
+            Some(before_id) => {
+                sqlx::query_as::<_, Check>(
+                    "SELECT * FROM checks WHERE monitor_id = ? AND id < ? \
+                     ORDER BY id DESC LIMIT ?",
+                )
+                .bind(monitor_id)
+                .bind(before_id)
+                .bind(limit + 1)
+                .fetch_all(&self.pool)
+                .await?
+            }
+            None => {
+                sqlx::query_as::<_, Check>(
+                    "SELECT * FROM checks WHERE monitor_id = ? ORDER BY id DESC LIMIT ?",
+                )
+                .bind(monitor_id)
+                .bind(limit + 1)
+                .fetch_all(&self.pool)
+                .await?
+            }
+        };
+        Ok(rows)
+    }
+
+    pub async fn average_response_since(
+        &self,
+        monitor_id: i64,
+        since: &str,
+    ) -> anyhow::Result<Option<f64>> {
+        let row: (Option<f64>,) = sqlx::query_as(
+            "SELECT AVG(response_ms) FROM checks WHERE monitor_id = ? AND checked_at >= ? \
+             AND response_ms IS NOT NULL AND in_maintenance = 0",
+        )
+        .bind(monitor_id)
+        .bind(since)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row.0.map(|value| (value * 10.0).round() / 10.0))
+    }
+
     pub async fn checks_since(
         &self,
         monitor_id: i64,
@@ -1411,6 +1459,22 @@ impl Store {
             views.push(Self::build_incident_view(row, monitors, updates));
         }
         Ok(views)
+    }
+
+    pub async fn incidents_for_monitor(
+        &self,
+        monitor_id: i64,
+        limit: i64,
+    ) -> anyhow::Result<Vec<IncidentView>> {
+        let rows = sqlx::query_as::<_, IncidentRow>(
+            "SELECT i.* FROM incidents i JOIN incident_monitors im ON im.incident_id = i.id \
+             WHERE im.monitor_id = ? ORDER BY i.started_at DESC LIMIT ?",
+        )
+        .bind(monitor_id)
+        .bind(limit.clamp(1, 50))
+        .fetch_all(&self.pool)
+        .await?;
+        self.hydrate_incidents(rows).await
     }
 
     #[allow(clippy::too_many_arguments)]

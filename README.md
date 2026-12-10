@@ -16,6 +16,7 @@ Long monitor forms scroll inside the dialog while the action footer stays visibl
 
 - **Monitor types** — HTTP(S), keyword, TCP port, UDP ping, ICMP ping, DNS, GameDig game-server queries, push heartbeats and manual components.
 - **Uptime that adds up** — 24h, 7d, 30d and 90-day uptime, daily history bars and response-time graphs.
+- **Monitor drill-down** — click any monitor for heartbeats, a 24-hour response chart, recent checks and paging history, linked incidents and its full configuration.
 - **Automatic incidents** — failures create incidents after the configured retries; recovery resolves them.
 - **Planned maintenance** — suppress noise during a window, show it publicly and post updates.
 - **Notifications** — Discord, Slack, Telegram, ntfy, SMTP email and generic JSON webhooks.

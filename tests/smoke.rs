@@ -151,6 +151,44 @@ async fn public_and_admin_flow() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let created: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let monitor_id = created["id"].as_i64().unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/admin/monitors/{monitor_id}/detail"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let detail: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(detail["monitor"]["name"], "Test monitor");
+    assert_eq!(detail["monitor"]["type"], "manual");
+    assert_eq!(detail["history"].as_array().unwrap().len(), 90);
+    assert!(detail["uptime"]["24h"].is_null());
+    assert!(detail["series"].as_array().unwrap().is_empty());
+    assert!(detail["checks"].as_array().unwrap().is_empty());
+    assert!(detail["incidents"].as_array().unwrap().is_empty());
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/monitors/999999/detail")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     let response = app
         .clone()

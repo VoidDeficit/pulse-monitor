@@ -21,10 +21,38 @@
     </nav>
 
     <div class="header-actions">
-      <button class="icon-button js-theme-toggle" type="button" aria-label="Toggle colour theme" title="Toggle theme">
-        <svg class="icon theme-icon-light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.66 6.34l1.41-1.41"/></svg>
-        <svg class="icon theme-icon-dark" viewBox="0 0 24 24"><path d="M20.5 14.1A8.5 8.5 0 0 1 9.9 3.5 8.5 8.5 0 1 0 20.5 14.1Z"/></svg>
-      </button>
+      <div class="header-popover-wrap" id="settings-popover-wrap">
+        <button class="icon-button" type="button" id="settings-toggle" aria-haspopup="true" aria-expanded="false" aria-controls="settings-popover" aria-label="Display settings" title="Display settings">
+          <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21h-4v-.09A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H3v-4h.09A1.7 1.7 0 0 0 4.6 8.6a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1.1V3h4v.09A1.7 1.7 0 0 0 15.4 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.13.38.34.72.6 1 .3.28.69.42 1.1.4H21v4h-.09a1.7 1.7 0 0 0-1.51.6Z"/></svg>
+        </button>
+        <div class="header-popover" id="settings-popover" hidden>
+          <div class="popover-kicker">Settings</div>
+          <div class="popover-section">
+            <div class="popover-label">Appearance</div>
+            <div class="theme-segment">
+              <button class="theme-choice" type="button" data-theme-choice="light">Light</button>
+              <button class="theme-choice" type="button" data-theme-choice="dark">Dark</button>
+              <button class="theme-choice" type="button" data-theme-choice="system">System</button>
+            </div>
+          </div>
+          <div class="popover-row">
+            <span>Timezone</span><strong>UTC</strong>
+          </div>
+          <div class="popover-separator"></div>
+          {% if status_page.show_subscribe %}
+          <button class="popover-action js-subscribe-open" type="button">
+            <span class="popover-action-icon"><svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg></span>
+            <span><strong>Subscribe to updates</strong><small>Incidents, maintenance and announcements</small></span>
+            <svg class="icon icon-sm popover-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+          </button>
+          {% endif %}
+          <a class="popover-action" href="/history">
+            <span class="popover-action-icon"><svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span>
+            <span><strong>Incident history</strong><small>Past outages and maintenance</small></span>
+            <svg class="icon icon-sm popover-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+          </a>
+        </div>
+      </div>
       {% if status_page.show_subscribe %}
       <button class="btn btn-primary btn-sm js-subscribe-open" type="button" aria-label="Subscribe to updates" title="Subscribe to updates">
         <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg>

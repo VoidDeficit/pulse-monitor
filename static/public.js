@@ -290,7 +290,7 @@ function monitorDialogContent(detail) {
     <div class="detail-section">
       <h4>90-day uptime <span>${esc(fmtPct(uptime))}</span></h4>
       <div class="detail-bars" aria-hidden="true">
-        ${history.map((bar) => `<span class="bar ${barClass(bar.percentage)}" title="${esc(bar.date)} · ${bar.percentage === null ? "No data" : fmtPct(bar.percentage)}"></span>`).join("")}
+        ${history.map((bar) => `<span class="bar ${barClass(bar.percentage)}" data-date="${esc(bar.date)}" data-uptime="${bar.percentage === null ? "" : bar.percentage}" data-count="${bar.count || 0}" data-response="${bar.avg_response_ms === null ? "" : bar.avg_response_ms}"></span>`).join("")}
       </div>
       <div class="bars-scale"><span>90 days ago</span><span>Today</span></div>
     </div>
@@ -588,6 +588,169 @@ function setupHistoryFilters() {
   apply();
 }
 
+function setupSettingsPopover() {
+  const wrap = $("#settings-popover-wrap");
+  const toggle = $("#settings-toggle");
+  const popover = $("#settings-popover");
+  if (!wrap || !toggle || !popover) return;
+  let showTimer = 0;
+  let hideTimer = 0;
+
+  function applyTheme(choice) {
+    const dark = choice === "dark" || (choice === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.classList.toggle("dark", dark);
+    try { localStorage.setItem("pulse-theme", choice); } catch (error) {}
+    $$("[data-theme-choice]", popover).forEach((button) => {
+      const active = button.dataset.themeChoice === choice;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+  }
+
+  let current = "system";
+  try { current = localStorage.getItem("pulse-theme") || document.body.dataset.defaultTheme || "system"; } catch (error) {}
+  if (!["light", "dark", "system"].includes(current)) current = "system";
+  applyTheme(current);
+
+  function open() {
+    clearTimeout(hideTimer);
+    popover.hidden = false;
+    requestAnimationFrame(() => popover.classList.add("open"));
+    toggle.setAttribute("aria-expanded", "true");
+  }
+
+  function close() {
+    popover.classList.remove("open");
+    toggle.setAttribute("aria-expanded", "false");
+    hideTimer = window.setTimeout(() => {
+      if (!popover.classList.contains("open")) popover.hidden = true;
+    }, 160);
+  }
+
+  function togglePopover() {
+    if (popover.hidden || !popover.classList.contains("open")) open();
+    else close();
+  }
+
+  wrap.addEventListener("pointerenter", (event) => {
+    if (event.pointerType === "touch") return;
+    clearTimeout(showTimer);
+    clearTimeout(hideTimer);
+    showTimer = window.setTimeout(open, 220);
+  });
+  wrap.addEventListener("pointerleave", (event) => {
+    if (event.pointerType === "touch") return;
+    clearTimeout(showTimer);
+    hideTimer = window.setTimeout(close, 140);
+  });
+  toggle.addEventListener("click", (event) => {
+    event.stopPropagation();
+    togglePopover();
+  });
+  popover.addEventListener("focusin", () => clearTimeout(hideTimer));
+  popover.addEventListener("focusout", (event) => {
+    if (!wrap.contains(event.relatedTarget)) close();
+  });
+  document.addEventListener("click", (event) => {
+    if (!wrap.contains(event.target)) close();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !popover.hidden) {
+      close();
+      toggle.focus();
+    }
+  });
+  $$("[data-theme-choice]", popover).forEach((button) => {
+    button.addEventListener("click", () => applyTheme(button.dataset.themeChoice));
+  });
+}
+
+function setupBarTooltips() {
+  const barsRoot = $(".groups");
+  if (!barsRoot) return;
+  const popover = document.createElement("div");
+  popover.className = "bar-popover";
+  popover.setAttribute("role", "tooltip");
+  popover.setAttribute("aria-hidden", "true");
+  document.body.appendChild(popover);
+  let timer = 0;
+  let activeBar = null;
+
+  function statusFor(percentage) {
+    if (percentage === null) return ["", "No data", "var(--pending)"];
+    if (percentage >= 99) return ["", "Operational", "var(--ok)"];
+    if (percentage >= 95) return ["", "Degraded", "var(--degraded)"];
+    if (percentage >= 90) return ["", "Partial", "var(--partial)"];
+    return ["", "Outage", "var(--down)"];
+  }
+
+  function dateLabel(value) {
+    const date = new Date(`${value}T00:00:00Z`);
+    if (Number.isNaN(date.getTime())) return value;
+    return new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" }).format(date);
+  }
+
+  function show(bar) {
+    const percentageRaw = bar.dataset.uptime;
+    const percentage = percentageRaw === "" ? null : Number(percentageRaw);
+    const [, label, color] = statusFor(percentage);
+    const count = Number(bar.dataset.count || 0);
+    const response = bar.dataset.response;
+    popover.innerHTML = `
+      <div class="bar-popover-head">
+        <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/></svg>
+        <span>${esc(dateLabel(bar.dataset.date || ""))}</span>
+      </div>
+      <div class="bar-popover-uptime"><span>Uptime</span><strong>${percentage === null ? "No data" : `${percentage.toFixed(2)}%`}</strong></div>
+      <div class="bar-popover-meter"><span style="width:${percentage === null ? 0 : Math.max(0, Math.min(100, percentage))}%;background:${color}"></span></div>
+      <div class="bar-popover-meta">
+        <span class="status-dot" style="background:${color}"></span>
+        <strong>${esc(label)}</strong>
+        <span class="bar-popover-count">${count ? `${count} checks` : "No checks"}</span>
+      </div>
+      ${response && Number.isFinite(Number(response)) ? `<div class="bar-popover-response">Average response ${esc(fmtMs(Number(response)))}</div>` : ""}`;
+    const rect = bar.getBoundingClientRect();
+    const width = 252;
+    const margin = 12;
+    const left = Math.max(margin + width / 2, Math.min(window.innerWidth - margin - width / 2, rect.left + rect.width / 2));
+    popover.classList.remove("open", "below");
+    popover.style.left = `${left}px`;
+    popover.style.top = `${rect.top - 10}px`;
+    const tooltipHeight = popover.offsetHeight;
+    if (rect.top - tooltipHeight - 16 < 8) {
+      popover.classList.add("below");
+      popover.style.top = `${rect.bottom + 10}px`;
+    }
+    requestAnimationFrame(() => popover.classList.add("open"));
+    activeBar = bar;
+  }
+
+  function hide() {
+    clearTimeout(timer);
+    activeBar = null;
+    popover.classList.remove("open");
+  }
+
+  document.addEventListener("pointerover", (event) => {
+    if (event.pointerType === "touch") return;
+    const bar = event.target.closest(".bar[data-date]");
+    if (!bar) return;
+    clearTimeout(timer);
+    timer = window.setTimeout(() => show(bar), 260);
+  });
+  document.addEventListener("pointerout", (event) => {
+    if (event.pointerType === "touch") return;
+    const bar = event.target.closest(".bar[data-date]");
+    if (!bar) return;
+    if (bar.contains(event.relatedTarget)) return;
+    if (activeBar === bar) hide();
+    else clearTimeout(timer);
+  });
+  document.addEventListener("scroll", hide, { passive: true });
+  window.addEventListener("resize", hide);
+  document.addEventListener("pointerdown", hide);
+}
+
 function setupMobileNav() {
   const toggle = $("#sidebar-toggle");
   if (!toggle) return;
@@ -604,6 +767,8 @@ setupDialogs();
 setupGroups();
 setupSubscribe();
 setupDetailLinks();
+setupSettingsPopover();
+setupBarTooltips();
 setupLiveStatus();
 setupMobileNav();
 

@@ -12,6 +12,8 @@ const state = {
   monitors: boot.monitors || [],
   notifications: boot.notifications || [],
   view: "dashboard",
+  detailMonitorId: null,
+  monitorDetail: null,
   overview: null,
   incidents: null,
   maintenance: null,
@@ -83,7 +85,9 @@ function fmtPct(value) {
 
 function fmtMs(value) {
   if (typeof value !== "number" || !Number.isFinite(value)) return "—";
-  return value < 1000 ? `${value.toFixed(0)} ms` : `${(value / 1000).toFixed(2)} s`;
+  if (value < 1) return `${(Math.round(value * 100) / 100).toFixed(2)} ms`;
+  if (value < 10) return `${(Math.round(value * 10) / 10).toFixed(1)} ms`;
+  return value < 1000 ? `${Math.round(value)} ms` : `${(value / 1000).toFixed(2)} s`;
 }
 
 function fmtDate(value, withTime = true) {
@@ -150,6 +154,13 @@ function icon(name) {
     close: '<path d="m6 6 12 12M18 6 6 18"/>',
     send: '<path d="m22 2-7 20-4-9-9-4 20-7Z"/><path d="M22 2 11 13"/>',
     check: '<path d="m5 12 4 4L19 6"/>',
+    "arrow-left": '<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18Z"/>',
+    plug: '<path d="M9 3v5M15 3v5"/><path d="M7 8h10v4a5 5 0 0 1-10 0V8Z"/><path d="M12 17v4"/>',
+    activity: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+    server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+    gamepad: '<path d="M6 7h12a4 4 0 0 1 3.9 4.9l-1 4A3 3 0 0 1 15.8 17L14 15h-4l-1.8 2a3 3 0 0 1-5.1-1.1l-1-4A4 4 0 0 1 6 7Z"/><path d="M8 10v3M6.5 11.5h3M16 11h.01M18 13h.01"/>',
+    hand: '<path d="M18 11V6a2 2 0 0 0-4 0v5"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 0 1 4 0v6a7 7 0 0 1-7 7h-2a7 7 0 0 1-7-7v-1.5"/>',
   };
   return `<svg class="icon" viewBox="0 0 24 24">${paths[name] || ""}</svg>`;
 }
@@ -276,16 +287,27 @@ const routes = {
 
 async function route(force = false) {
   const hash = window.location.hash.replace(/^#\/?/, "");
-  const next = routes[hash] ? hash : "dashboard";
-  if (!force && state.view === next && $("#admin-view").dataset.loaded === "1") return;
+  const detailMatch = hash.match(/^monitors\/(\d+)$/);
+  const next = detailMatch ? "monitor-detail" : routes[hash] ? hash : "dashboard";
+  const detailId = detailMatch ? Number(detailMatch[1]) : null;
+  if (
+    !force &&
+    state.view === next &&
+    state.detailMonitorId === detailId &&
+    $("#admin-view").dataset.loaded === "1"
+  ) {
+    return;
+  }
   state.view = next;
-  setNav(next);
+  state.detailMonitorId = detailId;
+  setNav(next === "monitor-detail" ? "monitors" : next);
   const view = $("#admin-view");
   view.dataset.loaded = "0";
   view.innerHTML = loading();
   document.body.classList.remove("sidebar-open");
   try {
-    await routes[next]();
+    if (next === "monitor-detail") await loadMonitorDetail(detailId);
+    else await routes[next]();
     view.dataset.loaded = "1";
     updateNavCounts();
   } catch (error) {
@@ -310,7 +332,7 @@ function renderDashboard(data) {
   const counts = data.stats.monitors;
   const monitorRows = data.monitors.slice(0, 9).map((monitor) => {
     const status = monitorStatus(monitor);
-    return `<tr>
+    return `<tr class="clickable-row" data-dashboard-monitor="${monitor.id}">
       <td><div class="cell-main">${esc(monitor.name)}</div><div class="cell-sub">${esc(TYPE_LABELS[monitor.type] || monitor.type)} · ${esc(monitorTarget(monitor))}</div></td>
       <td><span class="status-cell"><span class="status-dot status-${statusClass(status)}"></span>${esc(STATUS_LABELS[status] || status)}</span></td>
       <td class="table-num">${esc(fmtMs(monitor.last_response_ms))}</td>
@@ -380,6 +402,10 @@ function bindDashboard() {
   $$("[data-dashboard-edit]").forEach((button) => button.addEventListener("click", () => {
     const monitor = state.monitors.find((item) => String(item.id) === button.dataset.dashboardEdit);
     if (monitor) openMonitorForm(monitor);
+  }));
+  $$("[data-dashboard-monitor]").forEach((row) => row.addEventListener("click", (event) => {
+    if (event.target.closest("button")) return;
+    window.location.hash = `#/monitors/${row.dataset.dashboardMonitor}`;
   }));
 }
 
@@ -459,6 +485,11 @@ function monitorRows() {
 function bindMonitors() {
   const tbody = $("#monitors-table tbody");
   tbody.innerHTML = monitorRows() || `<tr class="empty-row"><td colspan="8">No monitors yet. Add your first check.</td></tr>`;
+  tbody.addEventListener("click", (event) => {
+    if (event.target.closest("button")) return;
+    const row = event.target.closest("[data-monitor-row]");
+    if (row) window.location.hash = `#/monitors/${row.dataset.monitorRow}`;
+  });
   const search = $("#monitor-search");
   const filter = $("#monitor-type-filter");
   const applyFilter = () => {
@@ -671,7 +702,9 @@ function openMonitorForm(monitor) {
           } else {
             toast(isEdit ? "Monitor updated." : "Monitor created.");
           }
-          if (state.view === "monitors") await loadMonitors(); else await refreshView();
+          if (state.view === "monitors") await loadMonitors();
+          else if (state.view === "monitor-detail") await loadMonitorDetail(state.detailMonitorId);
+          else await refreshView();
         } catch (error) {
           errorBox.textContent = error.message;
           errorBox.hidden = false;
@@ -742,6 +775,421 @@ function buildMonitorPayload(form) {
     payload.keyword_case_sensitive = data.has("keyword_case_sensitive");
   }
   return payload;
+}
+
+/* ------------------------------------------------------------------ monitor detail */
+function uptimeTone(percentage) {
+  if (percentage === null || percentage === undefined) return "empty";
+  if (percentage >= 99.9) return "ok";
+  if (percentage >= 99) return "good";
+  if (percentage >= 95) return "degraded";
+  if (percentage >= 90) return "partial";
+  return "down";
+}
+
+function monitorGlyph(type) {
+  return {
+    http: "globe",
+    keyword: "search",
+    tcp: "plug",
+    udp: "send",
+    ping: "activity",
+    dns: "server",
+    gamedig: "gamepad",
+    push: "send",
+    manual: "hand",
+  }[type] || "activity";
+}
+
+function fmtShortDate(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  const today = new Date().toISOString().slice(0, 10) === date.toISOString().slice(0, 10);
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "UTC",
+    ...(today ? {} : { month: "short", day: "numeric" }),
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date);
+}
+
+function fmtClock(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "UTC",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date) + " UTC";
+}
+
+function heartbeatStrip(checks, monitor) {
+  const recent = checks.slice(0, 60).reverse();
+  if (!recent.length) {
+    const message =
+      monitor.type === "manual"
+        ? "Manual components are updated by hand and do not record heartbeats."
+        : monitor.type === "push"
+          ? "Waiting for the first heartbeat. Send a request to the heartbeat URL."
+          : !monitor.active
+            ? "This monitor is paused, so no new checks are running."
+            : "No heartbeats yet. Run a check to start the timeline.";
+    return `<div class="heartbeat-empty">${esc(message)}</div>`;
+  }
+  const slots = [...Array(60 - recent.length).fill(null), ...recent];
+  return `<div class="heartbeat-strip" role="img" aria-label="Latest ${recent.length} heartbeats">${slots
+    .map((check) => {
+      if (!check) return `<span class="heartbeat empty"></span>`;
+      const tone = check.in_maintenance ? "maintenance" : statusClass(check.status);
+      const label = check.in_maintenance ? "Maintenance" : STATUS_LABELS[check.status] || check.status;
+      const detail = `${fmtDate(check.checked_at)} · ${label} · ${fmtMs(check.response_ms)}`;
+      return `<span class="heartbeat ${tone}" title="${esc(detail)}"></span>`;
+    })
+    .join("")}</div>`;
+}
+
+function uptimeBars(history) {
+  const bars = (history || [])
+    .map((bar) => {
+      const tone = uptimeTone(bar.percentage);
+      const label = bar.percentage === null ? "No data" : fmtPct(bar.percentage);
+      const response =
+        typeof bar.avg_response_ms === "number" ? ` · ${fmtMs(bar.avg_response_ms)} avg` : "";
+      const title = `${fmtDate(bar.date, false)} · ${label} · ${bar.count} checks${response}`;
+      return `<span class="uptime-bar ${tone}" title="${esc(title)}"></span>`;
+    })
+    .join("");
+  return `<div class="uptime-bars">${bars}</div>
+    <div class="uptime-scale"><span>90 days ago</span><span>Today</span></div>
+    <div class="uptime-legend">
+      <span><i class="tone-dot ok"></i>Operational</span>
+      <span><i class="tone-dot degraded"></i>Degraded</span>
+      <span><i class="tone-dot down"></i>Outage</span>
+      <span><i class="tone-dot empty"></i>No data</span>
+    </div>`;
+}
+
+function responseChart(series) {
+  const all = Array.isArray(series) ? series : [];
+  const points = all
+    .map((entry) => ({ ...entry, value: Number(entry.response_ms) }))
+    .filter((entry) => Number.isFinite(entry.value));
+  if (points.length < 2) {
+    return `<div class="empty-panel"><strong>Not enough samples</strong>Response time will chart after two completed checks.</div>`;
+  }
+  const width = 760;
+  const height = 180;
+  const top = 14;
+  const bottom = 158;
+  const peak = Math.max(...points.map((point) => point.value), 1);
+  const scale = peak * 1.14;
+  const stepX = (width - 28) / (points.length - 1);
+  const coords = points.map((point, index) => [
+    14 + index * stepX,
+    top + (1 - point.value / scale) * (bottom - top),
+  ]);
+  const line = coords
+    .map(([x, y], index) => `${index ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`)
+    .join(" ");
+  const area = `${line} L${coords[coords.length - 1][0].toFixed(1)} ${bottom} L${coords[0][0].toFixed(1)} ${bottom} Z`;
+  const allStep = all.length > 1 ? (width - 28) / (all.length - 1) : 0;
+  const ticks = all
+    .map((entry, index) => {
+      if (!entry.status || entry.status === "up" || entry.in_maintenance) return "";
+      const tone = statusClass(entry.status);
+      return `<rect class="chart-tick chart-tick-${tone}" x="${(14 + index * allStep).toFixed(1)}" y="${bottom + 5}" width="2.4" height="7" rx="1"></rect>`;
+    })
+    .join("");
+  const average = points.reduce((sum, point) => sum + point.value, 0) / points.length;
+  const maxPoint = Math.max(...points.map((point) => point.value));
+  return `
+    <div class="chart-meta">
+      <span><strong>${esc(fmtMs(average))}</strong> average</span>
+      <span>${esc(fmtMs(maxPoint))} peak</span>
+      <span>${points.length} samples</span>
+    </div>
+    <svg class="response-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="Response time for the last 24 hours">
+      <defs>
+        <linearGradient id="response-area" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" style="stop-color:var(--accent);stop-opacity:0.2"></stop>
+          <stop offset="100%" style="stop-color:var(--accent);stop-opacity:0"></stop>
+        </linearGradient>
+      </defs>
+      <path class="chart-grid" d="M14 14 H746 M14 86 H746 M14 158 H746" vector-effect="non-scaling-stroke"></path>
+      <path class="chart-area" d="${area}" fill="url(#response-area)"></path>
+      <path class="chart-line" d="${line}" vector-effect="non-scaling-stroke"></path>
+      ${ticks}
+    </svg>
+    <div class="chart-axis"><span>${esc(fmtClock(all[0]?.checked_at))}</span><span>${esc(fmtClock(all[all.length - 1]?.checked_at))}</span></div>`;
+}
+
+function checkRow(check) {
+  const tone = check.in_maintenance ? "maintenance" : statusClass(check.status);
+  const label = check.in_maintenance ? "Maintenance" : STATUS_LABELS[check.status] || check.status;
+  return `<tr>
+    <td><span class="status-cell"><span class="status-dot status-${tone}"></span>${esc(label)}</span></td>
+    <td class="table-num">${esc(fmtMs(check.response_ms))}</td>
+    <td class="table-num muted">${esc(check.status_code ?? "—")}</td>
+    <td><div class="check-message" title="${esc(check.message || "")}">${esc(check.message || "—")}</div></td>
+    <td class="table-num muted" title="${esc(fmtDate(check.checked_at))}"><span class="check-time-full">${esc(fmtDate(check.checked_at))}</span><span class="check-time-compact">${esc(fmtShortDate(check.checked_at))}</span></td>
+  </tr>`;
+}
+
+function detailRow(label, value) {
+  return `<div class="detail-row"><dt>${esc(label)}</dt><dd>${value}</dd></div>`;
+}
+
+function monitorDetailRows(data) {
+  const monitor = data.monitor;
+  const notifications = (monitor.notification_ids || [])
+    .map((id) => state.notifications.find((item) => String(item.id) === String(id))?.name)
+    .filter(Boolean);
+  const retries = monitor.retries
+    ? `${monitor.retries} × ${fmtDuration(monitor.retry_interval_seconds)}`
+    : "None";
+  const rows = [
+    detailRow("Type", `<span class="badge">${esc(TYPE_LABELS[monitor.type] || monitor.type)}</span>`),
+    detailRow("Target", `<span class="mono detail-break">${esc(monitorTarget(monitor))}</span>`),
+    detailRow("Group", esc(monitor.group_name || "Ungrouped")),
+    detailRow("Interval", esc(fmtDuration(monitor.interval_seconds))),
+    detailRow("Timeout", esc(`${Number(monitor.timeout_seconds)}s`)),
+    detailRow("Retries", esc(retries)),
+  ];
+  if (monitor.type === "http" || monitor.type === "keyword") {
+    rows.push(detailRow("Method", esc(monitor.method)));
+    rows.push(detailRow("Accepted codes", `<span class="mono">${esc(monitor.accepted_status_codes)}</span>`));
+    const ssl = monitor.ssl_expiry
+      ? `${fmtDate(monitor.ssl_expiry, false)}${
+          typeof data.ssl_days_left === "number"
+            ? ` · ${data.ssl_days_left < 0 ? `${Math.abs(data.ssl_days_left)}d expired` : `${data.ssl_days_left}d left`}`
+            : ""
+        }`
+      : "Not tracked";
+    rows.push(detailRow("TLS expiry", esc(ssl)));
+  }
+  if (monitor.type === "gamedig") {
+    rows.push(detailRow("Game", `<span class="mono">${esc(monitor.game_key || "—")}</span>`));
+  }
+  if (monitor.type === "udp") {
+    rows.push(detailRow("Payload", `<span class="mono">${esc(monitor.udp_payload || "ping")}</span>`));
+    rows.push(detailRow("Needs response", monitor.udp_expect_response ? "Yes" : "No"));
+  }
+  if (monitor.type === "push") {
+    rows.push(detailRow("Grace period", esc(fmtDuration(monitor.push_grace_seconds))));
+    if (monitor.push_url) {
+      rows.push(detailRow("Heartbeat URL", `<span class="mono detail-break">${esc(monitor.push_url)}</span>`));
+    }
+  }
+  if (monitor.type === "manual") {
+    rows.push(detailRow("Manual status", esc(STATUS_LABELS[monitor.manual_status] || monitor.manual_status)));
+  }
+  if (monitor.last_status_code !== null && monitor.last_status_code !== undefined) {
+    rows.push(detailRow("Last status code", `<span class="mono">${esc(monitor.last_status_code)}</span>`));
+  }
+  rows.push(detailRow("Notifications", esc(notifications.join(", ") || "None")));
+  rows.push(detailRow("Last check", esc(fmtDate(monitor.last_checked_at))));
+  rows.push(detailRow("Created", esc(fmtDate(monitor.created_at))));
+  return rows.join("");
+}
+
+function incidentItems(incidents) {
+  if (!incidents.length) {
+    return `<div class="empty-panel"><strong>No incidents</strong>This monitor has a clean record.</div>`;
+  }
+  return `<div class="detail-incident-list">${incidents
+    .map((incident) => {
+      const resolved = incident.status === "resolved";
+      return `<div class="detail-incident">
+        <span class="status-dot status-${resolved ? "up" : "down"}"></span>
+        <div class="detail-incident-copy">
+          <strong>${esc(incident.title)}</strong>
+          <span>${esc(fmtDate(incident.started_at))} · ${esc(fmtDuration(incident.duration_seconds))}</span>
+        </div>
+        <span class="badge ${resolved ? "ok" : "down"}">${esc(resolved ? "Resolved" : incident.status)}</span>
+      </div>`;
+    })
+    .join("")}</div>`;
+}
+
+function renderMonitorDetail(data) {
+  const monitor = data.monitor;
+  const status = monitorStatus(monitor);
+  const uptime = data.uptime || {};
+  const checks = data.checks || [];
+  const incidents = data.incidents || [];
+  const up = checks.filter((check) => check.status === "up" && !check.in_maintenance).length;
+  const down = checks.filter((check) => check.status !== "up" && !check.in_maintenance).length;
+  const canCheck = monitor.active && monitor.type !== "manual" && monitor.type !== "push";
+  return `
+    <div class="detail-crumbs">
+      <a href="#/monitors">${icon("arrow-left")} Monitors</a>
+      <span class="crumb-sep">/</span>
+      <span>${esc(monitor.name)}</span>
+    </div>
+    <div class="detail-hero">
+      <div class="detail-hero-main">
+        <span class="detail-avatar status-${status}">${icon(monitorGlyph(monitor.type))}</span>
+        <div class="detail-heading">
+          <div class="detail-title-row"><h1>${esc(monitor.name)}</h1>${badge(status)}</div>
+          <div class="detail-subline">
+            <span class="badge">${esc(TYPE_LABELS[monitor.type] || monitor.type)}</span>
+            <span class="mono">${esc(monitorTarget(monitor))}</span>
+            <span class="detail-group">${esc(monitor.group_name || "Ungrouped")}</span>
+          </div>
+          ${monitor.description ? `<p class="detail-description">${esc(monitor.description)}</p>` : ""}
+        </div>
+      </div>
+      <div class="page-actions detail-actions">
+        ${canCheck ? `<button class="btn btn-ghost btn-sm" type="button" data-detail-check>${icon("refresh")} Check now</button>` : ""}
+        <button class="btn btn-ghost btn-sm" type="button" data-detail-toggle>${monitor.active ? icon("pause") : icon("play")} ${monitor.active ? "Pause" : "Resume"}</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-detail-edit>${icon("edit")} Edit</button>
+        <button class="btn btn-danger btn-sm" type="button" data-detail-delete aria-label="Delete monitor" title="Delete monitor">${icon("trash")}</button>
+      </div>
+    </div>
+    <div class="stats-grid detail-stats">
+      <div class="stat-card"><div class="stat-label">Uptime · 24 hours</div><div class="stat-value">${esc(fmtPct(uptime["24h"]))}</div><div class="stat-sub">Live availability</div></div>
+      <div class="stat-card"><div class="stat-label">Uptime · 30 days</div><div class="stat-value">${esc(fmtPct(uptime["30d"]))}</div><div class="stat-sub">7 days ${esc(fmtPct(uptime["7d"]))} · 90 days ${esc(fmtPct(uptime["90d"]))}</div></div>
+      <div class="stat-card"><div class="stat-label">Avg response · 24 hours</div><div class="stat-value">${esc(fmtMs(data.average_response_24h))}</div><div class="stat-sub">Last ${esc(fmtMs(monitor.last_response_ms))}</div></div>
+      <div class="stat-card"><div class="stat-label">Last check</div><div class="stat-value detail-ago">${esc(fmtAgo(monitor.last_checked_at))}</div><div class="stat-sub">${esc(fmtDate(monitor.last_checked_at))}</div></div>
+    </div>
+    <div class="panel detail-heartbeat-panel">
+      <div class="panel-head">
+        <div><h2>Heartbeats</h2><p>Latest ${checks.length > 60 ? 60 : checks.length} checks, oldest to newest.</p></div>
+        <div class="detail-heartbeat-count"><span class="status-dot status-up"></span>${up} up <span class="status-dot status-down"></span>${down} down</div>
+      </div>
+      <div class="panel-body">${heartbeatStrip(checks, monitor)}</div>
+    </div>
+    <div class="detail-layout">
+      <div class="detail-main">
+        <div class="panel">
+          <div class="panel-head">
+            <div><h2>Uptime</h2><p>Daily availability over the last 90 days.</p></div>
+            <span class="badge">${esc(fmtPct(uptime["90d"]))}</span>
+          </div>
+          <div class="panel-body">${uptimeBars(data.history)}</div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <div><h2>Response time</h2><p>Completed checks over the last 24 hours.</p></div>
+            <span class="badge">${esc(fmtMs(data.average_response_24h))} avg</span>
+          </div>
+          <div class="panel-body">${responseChart(data.series)}</div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <div><h2>Recent checks</h2><p>Newest first. Older results load on demand.</p></div>
+            <button class="btn btn-ghost btn-sm" type="button" data-detail-refresh>${icon("refresh")} Refresh</button>
+          </div>
+          <div class="table-wrap">
+            <table class="table detail-checks">
+              <thead><tr><th>Status</th><th>Response</th><th>Code</th><th>Message</th><th>Checked</th></tr></thead>
+              <tbody id="detail-checks-body">${checks.map(checkRow).join("") || `<tr class="empty-row"><td colspan="5">No checks recorded yet.</td></tr>`}</tbody>
+            </table>
+          </div>
+          <div class="detail-more">${
+            data.has_more_checks
+              ? `<button class="btn btn-ghost btn-sm" type="button" data-more-checks>Load older checks</button>`
+              : `<span class="field-hint">End of check history.</span>`
+          }</div>
+        </div>
+      </div>
+      <aside class="detail-side">
+        <div class="panel">
+          <div class="panel-head"><div><h2>Monitor details</h2><p>Configuration snapshot.</p></div></div>
+          <dl class="detail-list">${monitorDetailRows(data)}</dl>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <div><h2>Recent incidents</h2><p>Outages involving this monitor.</p></div>
+            <a class="btn btn-ghost btn-sm" href="#/incidents">All</a>
+          </div>
+          ${incidentItems(incidents)}
+        </div>
+      </aside>
+    </div>`;
+}
+
+async function loadMonitorDetail(id) {
+  const data = await api(`/api/admin/monitors/${id}/detail`);
+  state.monitorDetail = data;
+  const existing = state.monitors.find((monitor) => String(monitor.id) === String(data.monitor.id));
+  if (existing) Object.assign(existing, data.monitor);
+  else state.monitors.push(data.monitor);
+  $("#admin-view").innerHTML = renderMonitorDetail(data);
+  $("#topbar-title").textContent = data.monitor.name;
+  document.title = `${data.monitor.name} · Pulse`;
+  bindMonitorDetail(data);
+}
+
+function bindMonitorDetail(data) {
+  const monitor = data.monitor;
+  const reload = () => loadMonitorDetail(monitor.id);
+  const checkButton = $("[data-detail-check]");
+  checkButton?.addEventListener("click", async () => {
+    checkButton.disabled = true;
+    try {
+      await api(`/api/admin/monitors/${monitor.id}/check`, { method: "POST" });
+      toast("Check queued.");
+      window.setTimeout(reload, 1300);
+    } catch (error) {
+      toast(error.message, "error");
+      checkButton.disabled = false;
+    }
+  });
+  $("[data-detail-refresh]")?.addEventListener("click", reload);
+  $("[data-detail-toggle]")?.addEventListener("click", async () => {
+    try {
+      await api(`/api/admin/monitors/${monitor.id}/${monitor.active ? "pause" : "resume"}`, {
+        method: "POST",
+      });
+      toast(monitor.active ? "Monitor paused." : "Monitor resumed.");
+      await reload();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  });
+  $("[data-detail-edit]")?.addEventListener("click", () => {
+    openMonitorForm(state.monitorDetail?.monitor || monitor);
+  });
+  $("[data-detail-delete]")?.addEventListener("click", async () => {
+    if (!(await confirmAction("Delete monitor?", `${monitor.name} and all of its check history will be removed.`))) return;
+    try {
+      await api(`/api/admin/monitors/${monitor.id}`, { method: "DELETE" });
+      toast("Monitor deleted.");
+      window.location.hash = "#/monitors";
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  });
+  $("[data-more-checks]")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    const checks = state.monitorDetail?.checks || [];
+    if (!checks.length) return;
+    button.disabled = true;
+    try {
+      const result = await api(
+        `/api/admin/monitors/${monitor.id}/checks?before=${checks[checks.length - 1].id}&limit=50`,
+      );
+      state.monitorDetail.checks.push(...result.checks);
+      state.monitorDetail.has_more_checks = result.has_more;
+      $("#detail-checks-body").insertAdjacentHTML("beforeend", result.checks.map(checkRow).join(""));
+      if (!result.has_more) {
+        button.replaceWith(Object.assign(document.createElement("span"), {
+          className: "field-hint",
+          textContent: "End of check history.",
+        }));
+      } else {
+        button.disabled = false;
+      }
+    } catch (error) {
+      toast(error.message, "error");
+      button.disabled = false;
+    }
+  });
 }
 
 /* ------------------------------------------------------------------ incidents */
@@ -1357,10 +1805,18 @@ function renderGroupsEditor() {
   const root = $("#groups-editor");
   if (!root) return;
   root.innerHTML = state.groups.map((group) => `<div class="group-editor-row" data-group-row="${group.id}">
-    <input class="input" data-group-name value="${esc(group.name)}" placeholder="Group name">
-    <input class="input" data-group-description value="${esc(group.description || "")}" placeholder="Optional description">
-    <button class="btn btn-ghost btn-sm" type="button" data-group-save="${group.id}">Save</button>
-    <button class="icon-button" type="button" data-group-delete="${group.id}" aria-label="Delete group">${icon("trash")}</button>
+    <label class="group-editor-field">
+      <span>Name</span>
+      <input class="input" data-group-name value="${esc(group.name)}" placeholder="Group name">
+    </label>
+    <label class="group-editor-field">
+      <span>Description</span>
+      <input class="input" data-group-description value="${esc(group.description || "")}" placeholder="Optional description">
+    </label>
+    <div class="group-editor-actions">
+      <button class="btn btn-ghost btn-sm" type="button" data-group-save="${group.id}">${icon("check")} Save</button>
+      <button class="icon-button" type="button" data-group-delete="${group.id}" aria-label="Delete group" title="Delete group">${icon("trash")}</button>
+    </div>
   </div>`).join("") || `<p class="field-hint">No groups yet. Add a group to organise the page.</p>`;
   $$("[data-group-save]").forEach((button) => button.addEventListener("click", async () => {
     const row = button.closest("[data-group-row]");

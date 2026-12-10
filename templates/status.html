@@ -120,7 +120,11 @@
                     {% if status_page.show_uptime_bars %}
                     <span class="bars" role="img" aria-label="90-day uptime {{ monitor.uptime_90d|uptime }}">
                       {% for bar in monitor.history %}
-                      <span class="bar {% if bar.percentage is none %}bar-empty{% elif bar.percentage >= 99.9 %}bar-ok{% elif bar.percentage >= 99 %}bar-good{% elif bar.percentage >= 95 %}bar-degraded{% elif bar.percentage >= 90 %}bar-partial{% else %}bar-down{% endif %}" title="{{ bar.date }}{% if bar.percentage is not none %} — {{ bar.percentage|percent }} uptime{% else %} — no data{% endif %}"></span>
+                      <span class="bar {% if bar.percentage is none %}bar-empty{% elif bar.percentage >= 99.9 %}bar-ok{% elif bar.percentage >= 99 %}bar-good{% elif bar.percentage >= 95 %}bar-degraded{% elif bar.percentage >= 90 %}bar-partial{% else %}bar-down{% endif %}"
+                            data-date="{{ bar.date }}"
+                            data-uptime="{% if bar.percentage is not none %}{{ bar.percentage }}{% endif %}"
+                            data-count="{{ bar.count }}"
+                            data-response="{% if bar.avg_response_ms is not none %}{{ bar.avg_response_ms }}{% endif %}"></span>
                       {% endfor %}
                     </span>
                     <span class="bars-scale"><span>90 days ago</span><span>Today</span></span>

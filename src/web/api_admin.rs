@@ -175,6 +175,94 @@ pub async fn delete_monitor(
     Ok(Json(json!({"ok": true})))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct MonitorChecksQuery {
+    pub before: Option<i64>,
+    pub limit: Option<i64>,
+}
+
+pub async fn monitor_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let monitor = state
+        .store
+        .monitor(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("Monitor not found."))?;
+    let base = public_base(&state, &headers).await;
+    let monitor_value = monitor_json(&state, &base, &monitor).await?;
+    let now = chrono::Utc::now();
+    let since_24h = crate::util::iso(&(now - chrono::Duration::hours(24)));
+    let checks = state.store.recent_checks(id, 100).await?;
+    let raw_series = state.store.checks_since(id, &since_24h, 5000).await?;
+    let step = ((raw_series.len() as f64) / 240.0).ceil().max(1.0) as usize;
+    let mut series: Vec<Value> = raw_series
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| index % step == 0)
+        .map(|(_, check)| {
+            json!({
+                "checked_at": check.checked_at,
+                "response_ms": check.response_ms,
+                "status": check.status,
+            })
+        })
+        .collect();
+    if let Some(last) = raw_series.last() {
+        if series
+            .last()
+            .and_then(|entry| entry.get("checked_at"))
+            .and_then(Value::as_str)
+            != Some(last.checked_at.as_str())
+        {
+            series.push(json!({
+                "checked_at": last.checked_at,
+                "response_ms": last.response_ms,
+                "status": last.status,
+            }));
+        }
+    }
+    let history = state.store.daily_history(id, 90).await?;
+    let uptime_24h = state.store.uptime_checks(id, &since_24h).await?;
+    let uptime_7d = state.store.uptime_for_monitor(id, 7).await?;
+    let uptime_30d = state.store.uptime_for_monitor(id, 30).await?;
+    let uptime_90d = state.store.uptime_for_monitor(id, 90).await?;
+    let average_response_24h = state.store.average_response_since(id, &since_24h).await?;
+    let incidents = state.store.incidents_for_monitor(id, 5).await?;
+    Ok(Json(json!({
+        "monitor": monitor_value,
+        "checks": checks,
+        "has_more_checks": checks.len() >= 100,
+        "series": series,
+        "history": history,
+        "uptime": {
+            "24h": uptime_24h,
+            "7d": uptime_7d,
+            "30d": uptime_30d,
+            "90d": uptime_90d,
+        },
+        "average_response_24h": average_response_24h,
+        "incidents": incidents,
+        "ssl_days_left": crate::checks::ssl_days_left(monitor.ssl_expiry.as_deref()),
+    })))
+}
+
+pub async fn monitor_checks(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Query(query): Query<MonitorChecksQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let mut checks = state.store.checks_page(id, query.before, limit).await?;
+    let has_more = checks.len() > limit as usize;
+    if has_more {
+        checks.truncate(limit as usize);
+    }
+    Ok(Json(json!({"checks": checks, "has_more": has_more})))
+}
+
 pub async fn check_monitor(
     State(state): State<AppState>,
     Path(id): Path<i64>,
