@@ -218,6 +218,20 @@ html.dark .theme-icon-dark {
   height: 210px;
 }
 
+.orbit-visual::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 999px;
+  background: radial-gradient(
+    circle at center,
+    color-mix(in srgb, var(--accent) 16%, var(--bg)) 0%,
+    color-mix(in srgb, var(--accent) 7%, var(--bg)) 46%,
+    transparent 74%
+  );
+  pointer-events: none;
+}
+
 .orbit-pulse {
   position: absolute;
   width: 92px;
@@ -231,13 +245,13 @@ html.dark .theme-icon-dark {
 }
 
 .orbit-pulse.pulse-2 {
+  animation-name: orbit-pulse-mid;
   animation-delay: 1.53s;
-  filter: opacity(0.5);
 }
 
 .orbit-pulse.pulse-3 {
+  animation-name: orbit-pulse-faint;
   animation-delay: 3.06s;
-  filter: opacity(0.18);
 }
 
 @keyframes orbit-pulse {
@@ -250,6 +264,46 @@ html.dark .theme-icon-dark {
   }
   38% {
     opacity: 0.22;
+  }
+  52% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.7);
+  }
+}
+
+@keyframes orbit-pulse-mid {
+  0% {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  9% {
+    opacity: 0.38;
+  }
+  38% {
+    opacity: 0.11;
+  }
+  52% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.7);
+  }
+}
+
+@keyframes orbit-pulse-faint {
+  0% {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  9% {
+    opacity: 0.16;
+  }
+  38% {
+    opacity: 0.04;
   }
   52% {
     opacity: 0;
@@ -283,18 +337,16 @@ html.dark .theme-icon-dark {
 
 .orbit-ring.ring-2 {
   inset: 24px;
-  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
-  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 18%, transparent), transparent 62%);
+  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 10%, transparent), transparent 62%);
   animation-delay: -3.1s;
-  filter: opacity(0.52);
 }
 
 .orbit-ring.ring-3 {
   inset: 50px;
-  border-color: color-mix(in srgb, var(--accent) 38%, transparent);
-  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 26%, transparent), transparent 68%);
+  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 14%, transparent), transparent 68%);
   animation-delay: -6.2s;
-  filter: opacity(0.24);
 }
 
 .orbit-core {
