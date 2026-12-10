@@ -232,10 +232,12 @@ html.dark .theme-icon-dark {
 
 .orbit-pulse.pulse-2 {
   animation-delay: 1.53s;
+  filter: opacity(0.5);
 }
 
 .orbit-pulse.pulse-3 {
   animation-delay: 3.06s;
+  filter: opacity(0.18);
 }
 
 @keyframes orbit-pulse {
@@ -246,8 +248,11 @@ html.dark .theme-icon-dark {
   9% {
     opacity: 0.7;
   }
+  38% {
+    opacity: 0.22;
+  }
   52% {
-    opacity: 0.16;
+    opacity: 0;
   }
   100% {
     opacity: 0;
@@ -281,6 +286,7 @@ html.dark .theme-icon-dark {
   border-color: color-mix(in srgb, var(--accent) 30%, transparent);
   background: radial-gradient(circle, color-mix(in srgb, var(--accent) 18%, transparent), transparent 62%);
   animation-delay: -3.1s;
+  filter: opacity(0.52);
 }
 
 .orbit-ring.ring-3 {
@@ -288,6 +294,7 @@ html.dark .theme-icon-dark {
   border-color: color-mix(in srgb, var(--accent) 38%, transparent);
   background: radial-gradient(circle, color-mix(in srgb, var(--accent) 26%, transparent), transparent 68%);
   animation-delay: -6.2s;
+  filter: opacity(0.24);
 }
 
 .orbit-core {
@@ -297,17 +304,13 @@ html.dark .theme-icon-dark {
   place-items: center;
   width: 92px;
   height: 92px;
-  border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
-  border-radius: 28px;
-  background:
-    linear-gradient(145deg, color-mix(in srgb, var(--accent) 26%, var(--card)), var(--card));
   color: var(--accent);
-  box-shadow: 0 24px 70px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 .orbit-core svg {
-  width: 48px;
-  height: 48px;
+  width: 54px;
+  height: 54px;
+  filter: drop-shadow(0 0 16px color-mix(in srgb, currentColor 30%, transparent));
 }
 
 .orbit-status {
@@ -343,9 +346,6 @@ html.dark .theme-icon-dark {
 
 .hero-orbit.state-down .orbit-core {
   color: var(--down);
-  border-color: color-mix(in srgb, var(--down) 38%, transparent);
-  background: linear-gradient(145deg, color-mix(in srgb, var(--down) 24%, var(--card)), var(--card));
-  box-shadow: 0 24px 70px color-mix(in srgb, var(--down) 22%, transparent);
 }
 
 .hero-orbit.state-degraded .orbit-ring,
@@ -356,7 +356,6 @@ html.dark .theme-icon-dark {
 .hero-orbit.state-degraded .orbit-core,
 .hero-orbit.state-maintenance .orbit-core {
   color: var(--degraded);
-  border-color: color-mix(in srgb, var(--degraded) 38%, transparent);
 }
 
 .alert-stack {
