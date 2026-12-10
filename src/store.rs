@@ -1112,6 +1112,66 @@ impl Store {
         Ok(rows)
     }
 
+    pub async fn checks_offset(
+        &self,
+        monitor_id: i64,
+        limit: i64,
+        offset: i64,
+    ) -> anyhow::Result<Vec<Check>> {
+        Ok(sqlx::query_as::<_, Check>(
+            "SELECT * FROM checks WHERE monitor_id = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+        )
+        .bind(monitor_id)
+        .bind(limit.clamp(1, 200))
+        .bind(offset.max(0))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn count_checks(&self, monitor_id: i64) -> anyhow::Result<i64> {
+        Ok(
+            sqlx::query_scalar("SELECT COUNT(*) FROM checks WHERE monitor_id = ?")
+                .bind(monitor_id)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn clear_checks(&self, monitor_id: i64) -> anyhow::Result<u64> {
+        let mut tx = self.pool.begin().await?;
+        let deleted = sqlx::query("DELETE FROM checks WHERE monitor_id = ?")
+            .bind(monitor_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        sqlx::query("DELETE FROM daily_stats WHERE monitor_id = ?")
+            .bind(monitor_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "UPDATE monitors SET last_checked_at = NULL, last_response_ms = NULL, \
+             last_status_code = NULL, last_message = NULL WHERE id = ?",
+        )
+        .bind(monitor_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(deleted)
+    }
+
+    pub async fn clear_auto_incidents(&self, monitor_id: i64) -> anyhow::Result<u64> {
+        let deleted = sqlx::query(
+            "DELETE FROM incidents WHERE auto = 1 AND (monitor_id = ? OR id IN \
+             (SELECT incident_id FROM incident_monitors WHERE monitor_id = ?))",
+        )
+        .bind(monitor_id)
+        .bind(monitor_id)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(deleted)
+    }
+
     pub async fn average_response_since(
         &self,
         monitor_id: i64,

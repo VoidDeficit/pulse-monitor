@@ -161,6 +161,9 @@ function icon(name) {
     send: '<path d="m22 2-7 20-4-9-9-4 20-7Z"/><path d="M22 2 11 13"/>',
     check: '<path d="m5 12 4 4L19 6"/>',
     "arrow-left": '<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>',
+    "chevron-left": '<path d="m15 18-6-6 6-6"/>',
+    "chevron-right": '<path d="m9 18 6-6-6-6"/>',
+    "chevron-down": '<path d="m6 9 6 6 6-6"/>',
     globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18Z"/>',
     plug: '<path d="M9 3v5M15 3v5"/><path d="M7 8h10v4a5 5 0 0 1-10 0V8Z"/><path d="M12 17v4"/>',
     activity: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
@@ -993,6 +996,38 @@ function checkRow(check) {
   </tr>`;
 }
 
+function checkPageSequence(page, pageCount) {
+  if (pageCount <= 7) {
+    return Array.from({ length: pageCount }, (_, index) => index + 1);
+  }
+  const pages = [1];
+  const start = Math.max(2, page - 1);
+  const end = Math.min(pageCount - 1, page + 1);
+  if (start > 2) pages.push("…");
+  for (let value = start; value <= end; value += 1) pages.push(value);
+  if (end < pageCount - 1) pages.push("…");
+  pages.push(pageCount);
+  return pages;
+}
+
+function checkPagination(page, pageCount) {
+  if (!pageCount || pageCount <= 1) return "";
+  const pages = checkPageSequence(page, pageCount);
+  return `<div class="check-pagination" aria-label="Check history pages">
+    <div class="check-page-pill">
+      <button class="check-page-arrow" type="button" data-check-page="${page - 1}" ${page <= 1 ? "disabled" : ""} aria-label="Previous checks page">${icon("chevron-left")}</button>
+      ${pages
+        .map((value) =>
+          value === "…"
+            ? `<span class="check-page-gap">…</span>`
+            : `<button class="check-page-number ${value === page ? "active" : ""}" type="button" data-check-page="${value}" ${value === page ? 'aria-current="page"' : ""}>${value}</button>`,
+        )
+        .join("")}
+      <button class="check-page-arrow" type="button" data-check-page="${page + 1}" ${page >= pageCount ? "disabled" : ""} aria-label="Next checks page">${icon("chevron-right")}</button>
+    </div>
+  </div>`;
+}
+
 function detailRow(label, value) {
   return `<div class="detail-row"><dt>${esc(label)}</dt><dd>${value}</dd></div>`;
 }
@@ -1127,7 +1162,15 @@ function renderMonitorDetail(data) {
         ${canCheck ? `<button class="btn btn-ghost btn-sm" type="button" data-detail-check>${icon("refresh")} Check now</button>` : ""}
         <button class="btn btn-ghost btn-sm" type="button" data-detail-toggle>${monitor.active ? icon("pause") : icon("play")} ${monitor.active ? "Pause" : "Resume"}</button>
         <button class="btn btn-ghost btn-sm" type="button" data-detail-edit>${icon("edit")} Edit</button>
-        <button class="btn btn-danger btn-sm" type="button" data-detail-delete aria-label="Delete monitor" title="Delete monitor">${icon("trash")}</button>
+        <div class="detail-data-menu">
+          <button class="btn btn-danger btn-sm" type="button" data-detail-data-toggle aria-haspopup="menu" aria-expanded="false" aria-controls="detail-data-dropdown">${icon("trash")} Clear data ${icon("chevron-down")}</button>
+          <div class="detail-data-dropdown" id="detail-data-dropdown" role="menu" hidden>
+            <button type="button" role="menuitem" data-clear-data="events">Events</button>
+            <button type="button" role="menuitem" data-clear-data="checks">Heartbeats</button>
+            <div class="detail-data-separator" role="separator"></div>
+            <button type="button" role="menuitem" class="danger" data-detail-delete>Delete monitor</button>
+          </div>
+        </div>
       </div>
     </div>
     <div class="stats-grid detail-stats">
@@ -1161,7 +1204,7 @@ function renderMonitorDetail(data) {
         </div>
         <div class="panel">
           <div class="panel-head">
-            <div><h2>Recent checks</h2><p>Newest first. Older results load on demand.</p></div>
+            <div><h2>Recent checks</h2><p>Newest first. ${data.checks_page?.page_size || 15} per page.</p></div>
             <button class="btn btn-ghost btn-sm" type="button" data-detail-refresh>${icon("refresh")} Refresh</button>
           </div>
           <div class="table-wrap">
@@ -1170,11 +1213,10 @@ function renderMonitorDetail(data) {
               <tbody id="detail-checks-body">${checks.map(checkRow).join("") || `<tr class="empty-row"><td colspan="5">No checks recorded yet.</td></tr>`}</tbody>
             </table>
           </div>
-          <div class="detail-more">${
-            data.has_more_checks
-              ? `<button class="btn btn-ghost btn-sm" type="button" data-more-checks>Load older checks</button>`
-              : `<span class="field-hint">End of check history.</span>`
-          }</div>
+          <div id="detail-checks-pagination">${checkPagination(
+            data.checks_page?.page || 1,
+            data.checks_page?.page_count || 1,
+          )}</div>
         </div>
       </div>
       <aside class="detail-side">
@@ -1293,7 +1335,49 @@ function bindMonitorDetail(data) {
   $("[data-detail-edit]")?.addEventListener("click", () => {
     openMonitorForm(state.monitorDetail?.monitor || monitor);
   });
+  const dataMenu = $(".detail-data-menu");
+  const dataToggle = $("[data-detail-data-toggle]", dataMenu);
+  const dataDropdown = $(".detail-data-dropdown", dataMenu);
+  const closeDataMenu = () => {
+    if (!dataDropdown) return;
+    dataDropdown.hidden = true;
+    dataMenu?.classList.remove("open");
+    dataToggle?.setAttribute("aria-expanded", "false");
+  };
+  dataToggle?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (!dataDropdown) return;
+    const willOpen = dataDropdown.hidden;
+    dataDropdown.hidden = !willOpen;
+    dataMenu.classList.toggle("open", willOpen);
+    dataToggle.setAttribute("aria-expanded", String(willOpen));
+  });
+  $$("[data-clear-data]", dataMenu).forEach((button) => {
+    button.addEventListener("click", async () => {
+      closeDataMenu();
+      const kind = button.dataset.clearData;
+      const heartbeats = kind === "checks";
+      const confirmed = await confirmAction(
+        heartbeats ? "Clear heartbeat history?" : "Clear event history?",
+        heartbeats
+          ? `Every check and daily uptime record for ${monitor.name} will be removed. This cannot be undone.`
+          : `All automatically generated incidents for ${monitor.name} will be removed. This cannot be undone.`,
+        "Clear data",
+      );
+      if (!confirmed) return;
+      try {
+        await api(`/api/admin/monitors/${monitor.id}/${heartbeats ? "checks" : "events"}`, {
+          method: "DELETE",
+        });
+        toast(heartbeats ? "Heartbeat history cleared." : "Event history cleared.");
+        await reload();
+      } catch (error) {
+        toast(error.message, "error");
+      }
+    });
+  });
   $("[data-detail-delete]")?.addEventListener("click", async () => {
+    closeDataMenu();
     if (!(await confirmAction("Delete monitor?", `${monitor.name} and all of its check history will be removed.`))) return;
     try {
       await api(`/api/admin/monitors/${monitor.id}`, { method: "DELETE" });
@@ -1304,43 +1388,51 @@ function bindMonitorDetail(data) {
       toast(error.message, "error");
     }
   });
-  $("[data-more-checks]")?.addEventListener("click", async (event) => {
-    const button = event.currentTarget;
+
+  const pagination = $("#detail-checks-pagination");
+  const loadCheckPage = async (page) => {
     const owner = state.monitorDetail;
     const requestId = state.detailRequestId;
-    const checks = owner?.checks || [];
-    if (!checks.length) return;
-    button.disabled = true;
+    if (!owner || !Number.isFinite(page) || page < 1) return;
+    const pageSize = owner.checks_page?.page_size || 15;
+    pagination?.classList.add("is-loading");
     try {
       const result = await api(
-        `/api/admin/monitors/${monitor.id}/checks?before=${checks[checks.length - 1].id}&limit=50`,
+        `/api/admin/monitors/${monitor.id}/checks?page=${page}&page_size=${pageSize}`,
       );
       if (
         requestId !== state.detailRequestId ||
         state.view !== "monitor-detail" ||
         state.detailMonitorId !== monitor.id ||
-        state.monitorDetail !== owner ||
-        !$("#detail-checks-body")
+        state.monitorDetail !== owner
       ) {
         return;
       }
-      state.monitorDetail.checks.push(...result.checks);
-      state.monitorDetail.has_more_checks = result.has_more;
-      $("#detail-checks-body").insertAdjacentHTML("beforeend", result.checks.map(checkRow).join(""));
-      if (!result.has_more) {
-        button.replaceWith(Object.assign(document.createElement("span"), {
-          className: "field-hint",
-          textContent: "End of check history.",
-        }));
-      } else {
-        button.disabled = false;
-      }
+      owner.checks = result.checks;
+      owner.checks_page = {
+        page: result.page,
+        page_size: result.page_size,
+        total: result.total,
+        page_count: result.page_count,
+      };
+      const tbody = $("#detail-checks-body");
+      if (!tbody) return;
+      tbody.innerHTML =
+        result.checks.map(checkRow).join("") ||
+        `<tr class="empty-row"><td colspan="5">No checks recorded yet.</td></tr>`;
+      if (pagination) pagination.innerHTML = checkPagination(result.page, result.page_count);
     } catch (error) {
       if (state.view === "monitor-detail" && state.detailMonitorId === monitor.id) {
         toast(error.message, "error");
-        button.disabled = false;
       }
+    } finally {
+      pagination?.classList.remove("is-loading");
     }
+  };
+  pagination?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-check-page]");
+    if (!button || button.disabled) return;
+    loadCheckPage(Number(button.dataset.checkPage));
   });
 }
 
@@ -2260,6 +2352,14 @@ function setupShell() {
   document.addEventListener("click", (event) => {
     const close = event.target.closest("[data-close-dialog]");
     if (close) closeModal();
+    if (event.target.closest(".detail-data-menu")) return;
+    $$(".detail-data-dropdown").forEach((menu) => {
+      menu.hidden = true;
+      const wrap = menu.closest(".detail-data-menu");
+      if (!wrap) return;
+      wrap.classList.remove("open");
+      $("[data-detail-data-toggle]", wrap)?.setAttribute("aria-expanded", "false");
+    });
   });
   $$("[data-view]").forEach((button) => button.addEventListener("click", () => {
     window.location.hash = `#/${button.dataset.view}`;
@@ -2284,6 +2384,15 @@ function setupShell() {
   window.addEventListener("hashchange", () => route());
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && $("#admin-dialog").open) closeModal();
+    if (event.key === "Escape") {
+      $$(".detail-data-dropdown").forEach((menu) => {
+        menu.hidden = true;
+        const wrap = menu.closest(".detail-data-menu");
+        if (!wrap) return;
+        wrap.classList.remove("open");
+        $("[data-detail-data-toggle]", wrap)?.setAttribute("aria-expanded", "false");
+      });
+    }
   });
 }
 

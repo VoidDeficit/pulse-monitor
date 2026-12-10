@@ -217,7 +217,14 @@ pub fn router(state: AppState) -> Router {
                 .delete(api_admin::delete_monitor),
         )
         .route("/monitors/{id}/detail", get(api_admin::monitor_detail))
-        .route("/monitors/{id}/checks", get(api_admin::monitor_checks))
+        .route(
+            "/monitors/{id}/checks",
+            get(api_admin::monitor_checks).delete(api_admin::clear_monitor_checks),
+        )
+        .route(
+            "/monitors/{id}/events",
+            axum::routing::delete(api_admin::clear_monitor_events),
+        )
         .route("/monitors/{id}/check", post(api_admin::check_monitor))
         .route("/monitors/{id}/pause", post(api_admin::pause_monitor))
         .route("/monitors/{id}/resume", post(api_admin::resume_monitor))

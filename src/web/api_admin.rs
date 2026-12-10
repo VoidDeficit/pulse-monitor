@@ -181,6 +181,8 @@ pub async fn delete_monitor(
 pub struct MonitorChecksQuery {
     pub before: Option<i64>,
     pub limit: Option<i64>,
+    pub page: Option<i64>,
+    pub page_size: Option<i64>,
 }
 
 pub async fn monitor_detail(
@@ -197,9 +199,10 @@ pub async fn monitor_detail(
     let monitor_value = monitor_json(&state, &base, &monitor).await?;
     let now = chrono::Utc::now();
     let since_24h = crate::util::iso(&(now - chrono::Duration::hours(24)));
-    let mut checks = state.store.checks_page(id, None, 100).await?;
-    let has_more_checks = checks.len() > 100;
-    checks.truncate(100);
+    let check_page_size = 15_i64;
+    let checks = state.store.checks_offset(id, check_page_size, 0).await?;
+    let check_total = state.store.count_checks(id).await?;
+    let check_page_count = ((check_total + check_page_size - 1) / check_page_size).max(1);
     let raw_series = state.store.checks_since(id, &since_24h, 5000).await?;
     let step = ((raw_series.len() as f64) / 240.0).ceil().max(1.0) as usize;
     let mut series: Vec<Value> = raw_series
@@ -240,7 +243,13 @@ pub async fn monitor_detail(
     Ok(Json(json!({
         "monitor": monitor_value,
         "checks": checks,
-        "has_more_checks": has_more_checks,
+        "checks_page": {
+            "page": 1,
+            "page_size": check_page_size,
+            "total": check_total,
+            "page_count": check_page_count,
+        },
+        "has_more_checks": check_total > check_page_size,
         "series": series,
         "history": history,
         "uptime": {
@@ -263,13 +272,53 @@ pub async fn monitor_checks(
     if state.store.monitor(id).await?.is_none() {
         return Err(ApiError::not_found("Monitor not found."));
     }
-    let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    let mut checks = state.store.checks_page(id, query.before, limit).await?;
-    let has_more = checks.len() > limit as usize;
-    if has_more {
-        checks.truncate(limit as usize);
+    if let Some(before) = query.before {
+        let limit = query.limit.unwrap_or(50).clamp(1, 200);
+        let mut checks = state.store.checks_page(id, Some(before), limit).await?;
+        let has_more = checks.len() > limit as usize;
+        if has_more {
+            checks.truncate(limit as usize);
+        }
+        return Ok(Json(json!({"checks": checks, "has_more": has_more})));
     }
-    Ok(Json(json!({"checks": checks, "has_more": has_more})))
+    let page_size = query.page_size.unwrap_or(15).clamp(1, 50);
+    let total = state.store.count_checks(id).await?;
+    let page_count = ((total + page_size - 1) / page_size).max(1);
+    let page = query.page.unwrap_or(1).clamp(1, page_count);
+    let checks = state
+        .store
+        .checks_offset(id, page_size, (page - 1) * page_size)
+        .await?;
+    Ok(Json(json!({
+        "checks": checks,
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "page_count": page_count,
+        "has_more": page < page_count,
+    })))
+}
+
+pub async fn clear_monitor_checks(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    if state.store.monitor(id).await?.is_none() {
+        return Err(ApiError::not_found("Monitor not found."));
+    }
+    let deleted = state.store.clear_checks(id).await?;
+    Ok(Json(json!({"ok": true, "deleted": deleted})))
+}
+
+pub async fn clear_monitor_events(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    if state.store.monitor(id).await?.is_none() {
+        return Err(ApiError::not_found("Monitor not found."));
+    }
+    let deleted = state.store.clear_auto_incidents(id).await?;
+    Ok(Json(json!({"ok": true, "deleted": deleted})))
 }
 
 pub async fn check_monitor(

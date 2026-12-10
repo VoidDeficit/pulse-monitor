@@ -498,14 +498,20 @@ async fn public_and_admin_flow() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = response.into_body().collect().await.unwrap().to_bytes();
     let detail: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(detail["checks"].as_array().unwrap().len(), 100);
+    assert_eq!(detail["checks"].as_array().unwrap().len(), 15);
+    assert_eq!(detail["checks_page"]["page"], 1);
+    assert_eq!(detail["checks_page"]["page_size"], 15);
+    assert_eq!(detail["checks_page"]["total"], 105);
+    assert_eq!(detail["checks_page"]["page_count"], 7);
     assert_eq!(detail["has_more_checks"], true);
 
     let first = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/api/admin/monitors/{monitor_id}/checks?limit=50"))
+                .uri(format!(
+                    "/api/admin/monitors/{monitor_id}/checks?page=1&page_size=15"
+                ))
                 .header(header::COOKIE, &cookie)
                 .body(Body::empty())
                 .unwrap(),
@@ -516,7 +522,10 @@ async fn public_and_admin_flow() {
     let body = first.into_body().collect().await.unwrap().to_bytes();
     let first_page: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let first_checks = first_page["checks"].as_array().unwrap();
-    assert_eq!(first_checks.len(), 50);
+    assert_eq!(first_checks.len(), 15);
+    assert_eq!(first_page["page"], 1);
+    assert_eq!(first_page["total"], 105);
+    assert_eq!(first_page["page_count"], 7);
     assert_eq!(first_page["has_more"], true);
     let first_ids: Vec<i64> = first_checks
         .iter()
@@ -529,8 +538,7 @@ async fn public_and_admin_flow() {
         .oneshot(
             Request::builder()
                 .uri(format!(
-                    "/api/admin/monitors/{monitor_id}/checks?limit=50&before={}",
-                    first_ids[49]
+                    "/api/admin/monitors/{monitor_id}/checks?page=2&page_size=15"
                 ))
                 .header(header::COOKIE, &cookie)
                 .body(Body::empty())
@@ -542,21 +550,20 @@ async fn public_and_admin_flow() {
     let body = second.into_body().collect().await.unwrap().to_bytes();
     let second_page: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let second_checks = second_page["checks"].as_array().unwrap();
-    assert_eq!(second_checks.len(), 50);
-    assert_eq!(second_page["has_more"], true);
+    assert_eq!(second_checks.len(), 15);
+    assert_eq!(second_page["page"], 2);
     let second_ids: Vec<i64> = second_checks
         .iter()
         .map(|check| check["id"].as_i64().unwrap())
         .collect();
     assert!(first_ids.iter().all(|id| !second_ids.contains(id)));
 
-    let third = app
+    let last = app
         .clone()
         .oneshot(
             Request::builder()
                 .uri(format!(
-                    "/api/admin/monitors/{monitor_id}/checks?limit=50&before={}",
-                    second_ids[49]
+                    "/api/admin/monitors/{monitor_id}/checks?page=7&page_size=15"
                 ))
                 .header(header::COOKIE, &cookie)
                 .body(Body::empty())
@@ -564,11 +571,76 @@ async fn public_and_admin_flow() {
         )
         .await
         .unwrap();
-    assert_eq!(third.status(), StatusCode::OK);
-    let body = third.into_body().collect().await.unwrap().to_bytes();
-    let third_page: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(third_page["checks"].as_array().unwrap().len(), 5);
-    assert_eq!(third_page["has_more"], false);
+    assert_eq!(last.status(), StatusCode::OK);
+    let body = last.into_body().collect().await.unwrap().to_bytes();
+    let last_page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(last_page["checks"].as_array().unwrap().len(), 15);
+    assert_eq!(last_page["page"], 7);
+    assert_eq!(last_page["has_more"], false);
+
+    let incident = store
+        .create_incident(
+            "Automatic event",
+            "",
+            "major",
+            "investigating",
+            &[monitor_id],
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/admin/monitors/{monitor_id}/events"))
+                .header(header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(store.incident(incident.id).await.unwrap().is_none());
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/admin/monitors/{monitor_id}/checks"))
+                .header(header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let cleared: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(cleared["deleted"], 105);
+    assert_eq!(store.count_checks(monitor_id).await.unwrap(), 0);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/admin/monitors/{monitor_id}/detail"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let detail: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(detail["checks"].as_array().unwrap().is_empty());
+    assert_eq!(detail["checks_page"]["total"], 0);
+    assert_eq!(detail["checks_page"]["page_count"], 1);
 }
 
 #[tokio::test]
