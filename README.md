@@ -22,7 +22,7 @@ Long monitor forms scroll inside the dialog while the action footer stays visibl
 - **Notifications** — Discord, Slack, Telegram, ntfy, SMTP email and generic JSON webhooks.
 - **Status page subscribers** — visitors can subscribe by email; an SMTP integration can deliver incident updates to them.
 - **A status page that looks like a product** — glass header, service groups, 90-day bars, incident timeline, keyboard-friendly drawers, light/dark theme, responsive layout.
-- **Brand logo uploads** — PNG, JPEG, GIF or WebP up to 1 MiB, stored in SQLite so database backups include it; external HTTPS or data-image URLs still work.
+- **Brand logo uploads** — PNG, JPEG, GIF, WebP or sanitized SVG up to 1 MiB, stored in SQLite so database backups include it; external HTTPS or data-image URLs still work.
 - **Public plumbing** — RSS and JSON feeds, SVG badges, health endpoint, manifest, canonical metadata.
 - **One-click backup** — download a consistent SQLite snapshot of the entire instance.
 - **Secure console** — first-run setup, Argon2id password hashing, server-side sessions, CSRF protection, rate-limited login and security headers.

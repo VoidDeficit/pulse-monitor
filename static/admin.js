@@ -72,7 +72,7 @@ const NOTIFICATION_LABELS = {
 };
 
 const MAX_LOGO_BYTES = 1024 * 1024;
-const LOGO_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const LOGO_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
 const PULSE_MARK = '<svg viewBox="0 0 32 32" fill="none"><path d="M3 17h6l3-8 5 15 4-10h8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="16" cy="16" r="13" stroke="currentColor" stroke-width="1.4" opacity=".28"/></svg>';
 
 function esc(value) {
@@ -1900,10 +1900,10 @@ function renderStatusPage() {
               <div class="logo-uploader-copy">
                 <div class="logo-uploader-actions">
                   <button class="btn btn-ghost btn-sm" type="button" id="page-logo-upload">Upload image</button>
-                  <input class="sr-only" type="file" id="page-logo-file" accept="image/png,image/jpeg,image/gif,image/webp" tabindex="-1">
+                  <input class="sr-only" type="file" id="page-logo-file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" tabindex="-1">
                   <button class="btn btn-ghost btn-sm" type="button" id="page-logo-remove" ${page.logo_url === "/brand/logo" ? "" : "hidden"}>Remove uploaded logo</button>
                 </div>
-                <span class="field-hint">PNG, JPEG, GIF or WebP up to 1 MiB. Uploads are stored in the database.</span>
+                <span class="field-hint">PNG, JPEG, GIF, WebP or SVG up to 1 MiB. SVGs are sanitized. Uploads are stored in the database.</span>
                 <input class="input" id="page-logo" name="logo_url" value="${esc(page.logo_url)}" placeholder="https://example.com/logo.svg">
                 <span class="field-hint">Leave blank to use the Pulse mark. You can also paste an HTTPS or data:image URL.</span>
               </div>
@@ -1953,7 +1953,7 @@ function bindStatusPage() {
     const file = input.files?.[0];
     if (!file) return;
     try {
-      if (!LOGO_TYPES.includes(file.type)) throw new Error("Choose a PNG, JPEG, GIF or WebP image.");
+      if (!LOGO_TYPES.includes(file.type)) throw new Error("Choose a PNG, JPEG, GIF, WebP or SVG image.");
       if (!file.size) throw new Error("That image file is empty.");
       if (file.size > MAX_LOGO_BYTES) throw new Error("Logo images must be 1 MiB or smaller.");
       const data = await logoRequest("/api/admin/status-page/logo", {

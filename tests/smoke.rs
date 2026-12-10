@@ -339,6 +339,48 @@ async fn public_and_admin_flow() {
         etag
     );
 
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" onload="alert(1)"><script>alert(1)</script><rect width="10" height="10" fill="#10b981"/></svg>"##;
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/admin/status-page/logo")
+                .header(header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .header(header::CONTENT_TYPE, "image/svg+xml")
+                .body(Body::from(svg.as_slice()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let stored_svg = store.brand_logo().await.unwrap().unwrap();
+    assert_eq!(stored_svg.content_type, "image/svg+xml");
+    let sanitized = String::from_utf8(stored_svg.bytes.clone()).unwrap();
+    assert!(sanitized.contains("<svg"));
+    assert!(sanitized.contains("<rect"));
+    assert!(!sanitized.to_ascii_lowercase().contains("script"));
+    assert!(!sanitized.to_ascii_lowercase().contains("onload"));
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/brand/logo")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/svg+xml"
+    );
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.as_ref(), stored_svg.bytes.as_slice());
+
     let mut oversized = png.clone();
     oversized.resize(1024 * 1024 + 1, 0);
     for (declared, payload) in [
@@ -346,6 +388,8 @@ async fn public_and_admin_flow() {
         ("image/jpeg", png.clone()),
         ("image/png", Vec::new()),
         ("image/png", oversized),
+        ("image/svg+xml", b"<html>not an image</html>".to_vec()),
+        ("image/png", svg.to_vec()),
     ] {
         let response = app
             .clone()

@@ -781,12 +781,22 @@ pub async fn upload_brand_logo(
         .unwrap_or_default();
     let Some(content_type) = sniff_image_type(&body) else {
         return Err(ApiError::bad_request(
-            "Logo must be a PNG, JPEG, GIF or WebP image.",
+            "Logo must be a PNG, JPEG, GIF, WebP or SVG image.",
         ));
     };
     if declared != content_type {
         return Err(ApiError::bad_request(
             "The image does not match its declared Content-Type.",
+        ));
+    }
+    let body = if content_type == "image/svg+xml" {
+        sanitize_svg(&body)?
+    } else {
+        body.to_vec()
+    };
+    if body.len() > MAX_BRAND_LOGO_BYTES {
+        return Err(ApiError::bad_request(
+            "Logo images must be 1 MiB or smaller.",
         ));
     }
     let previous = state.store.brand_logo().await?;
@@ -839,6 +849,28 @@ async fn restore_brand_logo(store: &crate::store::Store, logo: Option<BrandLogo>
     }
 }
 
+fn looks_like_svg(bytes: &[u8]) -> bool {
+    let prefix = String::from_utf8_lossy(&bytes[..bytes.len().min(16 * 1024)]);
+    prefix
+        .trim_start_matches('\u{feff}')
+        .to_ascii_lowercase()
+        .contains("<svg")
+}
+
+fn sanitize_svg(bytes: &[u8]) -> Result<Vec<u8>, ApiError> {
+    let mut filter = svg_hush::Filter::new();
+    filter.set_content_type_header("image/svg+xml");
+    filter.set_data_url_filter(svg_hush::data_url_filter::allow_standard_images);
+    let mut output = Vec::with_capacity(bytes.len());
+    filter
+        .filter(bytes, &mut output)
+        .map_err(|_| ApiError::bad_request("That SVG could not be parsed."))?;
+    if output.is_empty() {
+        return Err(ApiError::bad_request("That SVG could not be parsed."));
+    }
+    Ok(output)
+}
+
 fn sniff_image_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
@@ -848,6 +880,8 @@ fn sniff_image_type(bytes: &[u8]) -> Option<&'static str> {
         Some("image/gif")
     } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
         Some("image/webp")
+    } else if looks_like_svg(bytes) {
+        Some("image/svg+xml")
     } else {
         None
     }
