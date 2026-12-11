@@ -30,16 +30,18 @@ body.public::before {
 }
 
 .header-inner {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
   gap: 20px;
   min-height: 66px;
 }
 
 .brand {
   display: inline-flex;
+  grid-column: 1;
   align-items: center;
+  justify-self: start;
   gap: 10px;
   min-width: 0;
 }
@@ -78,7 +80,9 @@ body.public::before {
 
 .public-nav {
   display: flex;
+  grid-column: 2;
   align-items: center;
+  justify-self: center;
   gap: 3px;
   padding: 3px;
   border: 1px solid var(--border);
@@ -106,7 +110,9 @@ body.public::before {
 
 .header-actions {
   display: flex;
+  grid-column: 3;
   align-items: center;
+  justify-self: end;
   gap: 8px;
 }
 
