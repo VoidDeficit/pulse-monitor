@@ -1,16 +1,29 @@
 services:
   pulse:
+    image: ghcr.io/voiddeficit/pulse-monitor:latest
     build: .
     container_name: pulse
     restart: unless-stopped
+    stdin_open: true
+    tty: true
     ports:
       - "3001:3001"
     volumes:
       - pulse-data:/data
+      - pulse-netbird:/var/lib/netbird
+    # NetBird needs a TUN device and network-admin capability.
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
     environment:
       PULSE_DATA_DIR: /data
       PULSE_PORT: 3001
-      # Set this when served over HTTPS through a proxy:
+      # NetBird: either run `/login --management-url ... --setup-key ...`
+      # in an attached shell, or set these variables:
+      # NETBIRD_MANAGEMENT_URL: "https://netbird.example.com"
+      # NETBIRD_SETUP_KEY: "SETUP_KEY"
+      # Set these when served over HTTPS through a proxy:
       # PULSE_SECURE_COOKIES: "true"
       # PULSE_TRUST_PROXY: "true"
       # PULSE_BASE_URL: "https://status.example.com"
@@ -24,3 +37,5 @@ services:
 volumes:
   pulse-data:
     name: pulse-data
+  pulse-netbird:
+    name: pulse-netbird

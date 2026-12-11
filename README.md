@@ -60,18 +60,30 @@ docker compose up -d --build
 
 Then visit `http://localhost:3001/setup`.
 
-The image includes `ping`, `dig`, `curl` and CA certificates. Data is persisted in the named volume `pulse-data` (explicitly named in `docker-compose.yml`). Back it up with:
+The image includes `ping`, `dig`, `curl`, CA certificates and the **NetBird client**. Data is persisted in the named volume `pulse-data`; NetBird identity data persists in `pulse-netbird` (both explicitly named in `docker-compose.yml`). Back up Pulse with:
 
 ```bash
 docker run --rm -v pulse-data:/data -v "$PWD":/backup debian:bookworm-slim \
   tar czf /backup/pulse-backup.tgz -C /data .
 ```
 
-To use a host directory instead, replace the volume with `./data:/data` and make sure UID `10001` can write to it:
+To use a host directory instead, replace the volume with `./data:/data` and make sure the Docker user can write to it:
 
 ```bash
-mkdir -p data && sudo chown 10001:10001 data
+mkdir -p data
 ```
+
+### NetBird
+
+NetBird is baked into the image and the helper command `/login` is available in the container:
+
+```bash
+docker exec -it pulse /login --management-url https://netbird.example.com --setup-key SETUP_KEY
+```
+
+Without arguments it uses `NETBIRD_MANAGEMENT_URL` and `NETBIRD_SETUP_KEY`. You can also attach to the container and type `/login ...` in the Pulse console.
+
+NetBird needs `/dev/net/tun` and `NET_ADMIN`, which the provided Compose file grants. On hosts where TUN is unavailable, remove those settings and run NetBird outside the container instead. The NetBird log is written to `/data/netbird.log`.
 
 ## Configuration
 

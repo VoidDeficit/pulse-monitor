@@ -16,8 +16,8 @@ else
 fi
 
 echo "Starting NetBird in the background..."
-mkdir -p /home/container/data
+mkdir -p /data
 nohup netbird up --foreground-mode "${NETBIRD_ARGS[@]}" \
-  >>/home/container/data/netbird.log 2>&1 &
+  >>/data/netbird.log 2>&1 &
 sleep 1
-echo "NetBird started. Log: /home/container/data/netbird.log"
+echo "NetBird started. Log: /data/netbird.log"

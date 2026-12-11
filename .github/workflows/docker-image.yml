@@ -1,4 +1,4 @@
-name: Pelican image
+name: Docker image
 
 on:
   workflow_dispatch:
@@ -11,8 +11,10 @@ on:
       - 'migrations/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - 'pelican/**'
-      - '.github/workflows/pelican-image.yml'
+      - 'Dockerfile'
+      - 'docker/**'
+      - 'docker-compose.yml'
+      - '.github/workflows/docker-image.yml'
 
 permissions:
   contents: read
@@ -35,16 +37,16 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
-          file: pelican/Dockerfile
+          file: Dockerfile
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/voiddeficit/pulse-monitor:pelican
+          tags: ghcr.io/voiddeficit/pulse-monitor:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Verify image tools
         run: |
-          docker run --rm --entrypoint sh ghcr.io/voiddeficit/pulse-monitor:pelican -c '
+          docker run --rm --entrypoint sh ghcr.io/voiddeficit/pulse-monitor:latest -c '
             test -x /usr/local/bin/pulse
             test -x /usr/local/bin/login
             netbird --version
