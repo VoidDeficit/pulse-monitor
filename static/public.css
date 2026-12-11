@@ -218,6 +218,7 @@ html.dark .theme-icon-dark {
 
 .orbit-visual {
   position: relative;
+  isolation: isolate;
   display: grid;
   place-items: center;
   width: 210px;
@@ -228,19 +229,22 @@ html.dark .theme-icon-dark {
   content: "";
   position: absolute;
   inset: -16px;
+  z-index: 0;
   border-radius: 999px;
-  background: radial-gradient(
-    circle at center,
-    color-mix(in srgb, var(--accent) 20%, var(--bg)) 0%,
-    color-mix(in srgb, var(--accent) 11%, var(--bg)) 54%,
-    color-mix(in srgb, var(--accent) 3%, var(--bg)) 82%,
-    transparent 100%
-  );
+  background:
+    radial-gradient(
+      circle at center,
+      color-mix(in srgb, var(--accent) 20%, var(--bg)) 0%,
+      color-mix(in srgb, var(--accent) 11%, var(--bg)) 54%,
+      transparent 88%
+    ),
+    var(--bg);
   pointer-events: none;
 }
 
 .orbit-pulse {
   position: absolute;
+  z-index: 1;
   width: 92px;
   height: 92px;
   will-change: transform, opacity;
@@ -325,6 +329,7 @@ html.dark .theme-icon-dark {
 .orbit-ring {
   position: absolute;
   inset: 0;
+  z-index: 1;
   will-change: transform, opacity;
   border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
   border-radius: 999px;
