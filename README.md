@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/VoidDeficit/pulse-monitor/releases/tag/v0.1.0-pre.1"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.0--pre.1-f97316?style=flat-square"></a>
+  <a href="https://github.com/VoidDeficit/pulse-monitor/releases/tag/v0.1.0-pre.2"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.0--pre.2-f97316?style=flat-square"></a>
   <a href="https://github.com/VoidDeficit/pulse-monitor/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square"></a>
   <img alt="Rust" src="https://img.shields.io/badge/rust-1.85%2B-orange?style=flat-square">
   <a href="https://github.com/VoidDeficit/pulse-monitor/pkgs/container/pulse-monitor"><img alt="Docker" src="https://img.shields.io/badge/docker-ready-2496ED?style=flat-square"></a>
@@ -88,7 +88,7 @@ The database and configuration live in `./data` by default. Back up that directo
 Download the prebuilt Linux x86_64 binary from the current pre-release:
 
 ```bash
-curl -LO https://github.com/VoidDeficit/pulse-monitor/releases/download/v0.1.0-pre.1/pulse-monitor-linux-x86_64.tar.gz
+curl -LO https://github.com/VoidDeficit/pulse-monitor/releases/download/v0.1.0-pre.2/pulse-monitor-linux-x86_64.tar.gz
 tar -xzf pulse-monitor-linux-x86_64.tar.gz
 PULSE_DATA_DIR=./data ./pulse
 ```
@@ -99,7 +99,7 @@ Requires a current Linux x86_64 system with `libssl3` (Debian/Ubuntu packages ar
 The matching prebuilt container image is versioned:
 
 ```bash
-docker run -d --name pulse -p 3001:3001 -v pulse-data:/data ghcr.io/voiddeficit/pulse-monitor:v0.1.0-pre.1
+docker run -d --name pulse -p 3001:3001 -v pulse-data:/data ghcr.io/voiddeficit/pulse-monitor:v0.1.0-pre.2
 ```
 
 Or use the moving `latest` tag with `docker compose up -d`.
