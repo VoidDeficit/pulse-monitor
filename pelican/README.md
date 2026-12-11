@@ -2,14 +2,55 @@
 
 Import `egg-pulse-monitor.yaml` into Pelican Panel under **Admin → Nests → Import Egg**.
 
-## Import notes
+## Image
 
-- The egg uses `ghcr.io/pelican-eggs/yolks:rust_latest` because it compiles Pulse from source during installation.
-- The installer clones the public repository and builds the release binary into the server volume.
-- The startup command binds Pulse to the allocated Pelican port and stores SQLite data under `data/`.
-- After the first start, open the server console and copy the generated **Pulse setup token** from the log. Then visit `/setup` on the assigned allocation.
-- Set `PULSE_BASE_URL` to the public URL, and enable `PULSE_SECURE_COOKIES` / `PULSE_TRUST_PROXY` when running behind HTTPS.
+The egg uses `ghcr.io/voiddeficit/pulse-monitor:pelican`, a Pelican-compatible
+Debian image with:
 
-## NetBird / OpenZiti
+- the compiled Pulse binary
+- `curl`, `ping`, `dig`
+- the **NetBird client** preinstalled
+- a `/login` helper command
 
-Pulse itself does not need NetBird. A NetBird client or self-hosted NetBird server needs a TUN device and `NET_ADMIN` (or a privileged sidecar), which a normal Pelican game-server container does not provide. For remote access, run NetBird outside the Pelican container, or add it to a custom privileged runtime image on the node. OpenZiti/OIDC login for NetBird is likewise a NetBird deployment concern, not part of the Pulse egg.
+The image is public, so Pull credentials are not required.
+
+## Install
+
+The installer creates `/home/container/data`. All SQLite data stays in the
+server volume.
+
+On first start, copy the generated **Pulse setup token** from the console and
+visit `/setup` on the assigned allocation.
+
+## NetBird
+
+The container includes the NetBird client. Set:
+
+- **NetBird Management URL** — e.g. `https://netbird.example.com`
+- **NetBird Setup Key** — your reusable setup key
+- **NetBird Auto Login** — `1` to run `/login` at startup, or `0` to keep it manual
+
+`/login` installs NetBird if needed, then connects. You can pass the NetBird
+arguments directly:
+
+```sh
+/login --management-url https://netbird.example.com --setup-key SETUP_KEY
+```
+
+Without arguments it falls back to `NETBIRD_MANAGEMENT_URL` and
+`NETBIRD_SETUP_KEY`. It runs the equivalent of:
+
+```sh
+curl -fsSL https://pkgs.netbird.io/install.sh | sh
+netbird up --management-url ... --setup-key ...
+```
+
+The connecting container must have access to `/dev/net/tun` and `NET_ADMIN`.
+Standard Pelican containers do not grant those capabilities. If NetBird cannot
+create its interface, enable TUN/NET_ADMIN for this server on the node, or run
+NetBird outside the Pelican container in a privileged sidecar.
+
+## Reverse proxy
+
+Set `PULSE_BASE_URL`, and enable **Secure Cookies** and **Trust Proxy** when
+HTTPS is terminated by a reverse proxy.

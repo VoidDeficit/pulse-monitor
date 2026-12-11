@@ -1,125 +1,117 @@
-_comment: 'Pulse Monitor egg for Pelican Panel'
+_comment: Pulse Monitor + NetBird egg for Pelican Panel
 meta:
   version: PLCN_v3
-exported_at: '2026-12-11T19:21:50+00:00'
-name: 'Pulse Monitor'
-author: 'VoidDeficit'
-uuid: 7ffa8a2b-b6dc-4ae5-a462-8a3e83d992dc
-description: 'Self-hosted uptime monitoring and a clean public status page, built as a single Rust binary.'
+exported_at: '2026-12-11T19:32:00+00:00'
+name: Pulse Monitor
+author: VoidDeficit
+uuid: dfe9b0d2-c4f4-4d7a-b9bb-b4543dbe88ac
+description: Self-hosted uptime monitoring and status page with a NetBird client included.
+  Run /login to install/connect NetBird.
 tags: {}
 features: {}
 docker_images:
-  'Pelican Rust': 'ghcr.io/pelican-eggs/yolks:rust_latest'
+  Pulse Monitor + NetBird: ghcr.io/voiddeficit/pulse-monitor:pelican
 file_denylist: {}
 startup_commands:
-  Default: |-
-    export PATH="/root/.cargo/bin:/usr/local/cargo/bin:$PATH"
-    if [ ! -x ./pulse ]; then
-      echo "Pulse binary is missing; rebuilding from source..."
-      CARGO_TARGET_DIR=/tmp/pulse-build cargo build --release --locked
-      cp /tmp/pulse-build/release/pulse ./pulse
-      rm -rf /tmp/pulse-build
-    fi
-    if [ "{{AUTO_UPDATE}}" = "1" ] && [ -d .git ]; then
-      echo "Updating Pulse from GitHub..."
-      git pull --ff-only
-      CARGO_TARGET_DIR=/tmp/pulse-build cargo build --release --locked
-      cp /tmp/pulse-build/release/pulse ./pulse
-      rm -rf /tmp/pulse-build
-    fi
-    export PULSE_HOST=0.0.0.0
-    export PULSE_PORT={{SERVER_PORT}}
-    export PULSE_DATA_DIR=/home/container/data
-    export PULSE_BASE_URL="{{PULSE_BASE_URL}}"
-    export PULSE_SECURE_COOKIES="{{PULSE_SECURE_COOKIES}}"
-    export PULSE_TRUST_PROXY="{{PULSE_TRUST_PROXY}}"
-    if [ -n "{{PULSE_SETUP_TOKEN}}" ]; then export PULSE_SETUP_TOKEN="{{PULSE_SETUP_TOKEN}}"; fi
-    exec ./pulse
+  Default: "#!/bin/bash\nexport NETBIRD_MANAGEMENT_URL=\"{{NETBIRD_MANAGEMENT_URL}}\"\
+    \nexport NETBIRD_SETUP_KEY=\"{{NETBIRD_SETUP_KEY}}\"\nif [ \"{{NETBIRD_AUTO_LOGIN}}\"\
+    \ = \"1\" ]; then\n  /login || echo \"NetBird login failed; starting Pulse without\
+    \ the tunnel.\"\nfi\nexport PULSE_HOST=0.0.0.0\nexport PULSE_PORT={{SERVER_PORT}}\n\
+    export PULSE_DATA_DIR=/home/container/data\nexport PULSE_BASE_URL=\"{{PULSE_BASE_URL}}\"\
+    \nexport PULSE_SECURE_COOKIES=\"{{PULSE_SECURE_COOKIES}}\"\nexport PULSE_TRUST_PROXY=\"\
+    {{PULSE_TRUST_PROXY}}\"\nif [ -n \"{{PULSE_SETUP_TOKEN}}\" ]; then export PULSE_SETUP_TOKEN=\"\
+    {{PULSE_SETUP_TOKEN}}\"; fi\nexec /usr/local/bin/pulse\n"
 config:
   files: {}
   startup:
-    done: 'Pulse is running at'
+    done: Pulse is running at
   logs: {}
-  stop: '^C'
+  stop: ^C
 scripts:
   installation:
-    script: |-
-      #!/bin/bash
+    script: '#!/bin/bash
+
       set -euo pipefail
-      mkdir -p /mnt/server
-      cd /mnt/server
-      export PATH="/root/.cargo/bin:/usr/local/cargo/bin:$PATH"
-      if ! command -v git >/dev/null 2>&1 || ! command -v cargo >/dev/null 2>&1 || ! command -v cc >/dev/null 2>&1; then
-        apt-get update
-        apt-get install -y --no-install-recommends git ca-certificates build-essential pkg-config libssl-dev curl
-      fi
-      if ! command -v cargo >/dev/null 2>&1; then
-        echo "Rust toolchain not found in the installation image."
-        exit 1
-      fi
-      if [ -d .git ]; then
-        git pull --ff-only
-      else
-        git clone --depth 1 https://github.com/VoidDeficit/pulse-monitor.git .
-      fi
-      mkdir -p data
-      export CARGO_TARGET_DIR=/tmp/pulse-build
-      cargo build --release --locked
-      cp /tmp/pulse-build/release/pulse /mnt/server/pulse
-      chmod +x /mnt/server/pulse
-      rm -rf /tmp/pulse-build
-      echo "Pulse Monitor installation completed."
+
+      mkdir -p /mnt/server/data
+
+      echo "Pulse data directory is ready."
+
       exit 0
-    container: 'ghcr.io/pelican-eggs/yolks:rust_latest'
+
+      '
+    container: ghcr.io/pelican-eggs/installers:debian
     entrypoint: bash
 variables:
-  - sort: 1
-    name: 'Auto Update'
-    description: 'Pull the latest Pulse source and rebuild when the server starts. This adds startup time.'
-    env_variable: AUTO_UPDATE
-    default_value: '0'
-    user_viewable: true
-    user_editable: true
-    rules:
-      - required
-      - boolean
-  - sort: 2
-    name: 'Public Base URL'
-    description: 'Public URL used in notifications and links, e.g. https://status.example.com. Leave empty if unknown.'
-    env_variable: PULSE_BASE_URL
-    default_value: ''
-    user_viewable: true
-    user_editable: true
-    rules:
-      - nullable
-      - string
-  - sort: 3
-    name: 'Secure Cookies'
-    description: 'Enable when Pulse is served over HTTPS. Adds Secure to the session cookie and enables HSTS.'
-    env_variable: PULSE_SECURE_COOKIES
-    default_value: '0'
-    user_viewable: true
-    user_editable: true
-    rules:
-      - required
-      - boolean
-  - sort: 4
-    name: 'Trust Proxy'
-    description: 'Trust X-Forwarded-* headers when running behind a reverse proxy.'
-    env_variable: PULSE_TRUST_PROXY
-    default_value: '0'
-    user_viewable: true
-    user_editable: true
-    rules:
-      - required
-      - boolean
-  - sort: 5
-    name: 'Setup Token'
-    description: 'Optional fixed first-run setup token. Leave empty to generate one and print it in the console.'
-    env_variable: PULSE_SETUP_TOKEN
-    default_value: ''
-    user_viewable: true
-    user_editable: true
-    rules:
-      - nullable
-      - string
+- sort: 1
+  name: NetBird Management URL
+  description: Management URL for netbird up, e.g. https://netbird.example.com.
+  env_variable: NETBIRD_MANAGEMENT_URL
+  default_value: ''
+  user_viewable: true
+  user_editable: true
+  rules:
+  - nullable
+  - string
+- sort: 2
+  name: NetBird Setup Key
+  description: Setup key used by /login for netbird up.
+  env_variable: NETBIRD_SETUP_KEY
+  default_value: ''
+  user_viewable: true
+  user_editable: true
+  rules:
+  - nullable
+  - string
+- sort: 3
+  name: NetBird Auto Login
+  description: Run /login automatically on startup. Requires TUN/NET_ADMIN on the
+    Pelican node.
+  env_variable: NETBIRD_AUTO_LOGIN
+  default_value: '0'
+  user_viewable: true
+  user_editable: true
+  rules:
+  - required
+  - boolean
+- sort: 4
+  name: Public Base URL
+  description: Public URL used in notifications and links.
+  env_variable: PULSE_BASE_URL
+  default_value: ''
+  user_viewable: true
+  user_editable: true
+  rules:
+  - nullable
+  - string
+- sort: 5
+  name: Secure Cookies
+  description: Enable behind HTTPS.
+  env_variable: PULSE_SECURE_COOKIES
+  default_value: '0'
+  user_viewable: true
+  user_editable: true
+  rules:
+  - required
+  - boolean
+- sort: 6
+  name: Trust Proxy
+  description: Trust X-Forwarded-* headers from a reverse proxy.
+  env_variable: PULSE_TRUST_PROXY
+  default_value: '0'
+  user_viewable: true
+  user_editable: true
+  rules:
+  - required
+  - boolean
+- sort: 7
+  name: Setup Token
+  description: Optional fixed first-run setup token. Leave empty to generate one in
+    the console.
+  env_variable: PULSE_SETUP_TOKEN
+  default_value: ''
+  user_viewable: true
+  user_editable: true
+  rules:
+  - nullable
+  - string

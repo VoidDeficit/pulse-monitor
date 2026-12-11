@@ -1,0 +1,20 @@
+#!/bin/bash
+set -e
+if ! command -v netbird >/dev/null 2>&1; then
+  echo "Installing NetBird client..."
+  curl -fsSL https://pkgs.netbird.io/install.sh | sh
+fi
+netbird service start >/dev/null 2>&1 || true
+
+if [ "$#" -gt 0 ]; then
+  echo "Connecting NetBird with supplied arguments..."
+  exec netbird up "$@"
+fi
+
+if [ -z "${NETBIRD_MANAGEMENT_URL:-}" ] || [ -z "${NETBIRD_SETUP_KEY:-}" ]; then
+  echo "Usage: /login --management-url https://netbird.example.com --setup-key SETUP_KEY"
+  echo "Or set NETBIRD_MANAGEMENT_URL and NETBIRD_SETUP_KEY in the environment."
+  exit 1
+fi
+echo "Connecting NetBird to ${NETBIRD_MANAGEMENT_URL}..."
+exec netbird up --management-url "${NETBIRD_MANAGEMENT_URL}" --setup-key "${NETBIRD_SETUP_KEY}"
