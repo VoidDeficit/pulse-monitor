@@ -272,6 +272,14 @@ pub fn router(state: AppState) -> Router {
             post(api_admin::test_notification),
         )
         .route(
+            "/announcements",
+            get(api_admin::list_announcements).post(api_admin::create_announcement),
+        )
+        .route(
+            "/announcements/{id}",
+            put(api_admin::update_announcement).delete(api_admin::delete_announcement),
+        )
+        .route(
             "/status-page",
             get(api_admin::get_status_page).put(api_admin::update_status_page),
         )

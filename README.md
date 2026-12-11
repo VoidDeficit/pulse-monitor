@@ -19,6 +19,7 @@ Long monitor forms scroll inside the dialog while the action footer stays visibl
 - **Monitor drill-down** — click any monitor for heartbeats, a 24-hour response chart, recent checks and paging history, linked incidents and its configuration snapshot.
 - **Automatic incidents** — failures create incidents after the configured retries; recovery resolves them.
 - **Planned maintenance** — suppress noise during a window, show it publicly and post updates.
+- **Announcements** — publish notices from the admin console and pin important updates on a dedicated public page.
 - **Notifications** — Discord, Slack, Telegram, ntfy, SMTP email and generic JSON webhooks.
 - **Status page subscribers** — visitors can subscribe by email; an SMTP integration can deliver incident updates to them.
 - **A status page that looks like a product** — glass header, service groups, 90-day bars, incident timeline, keyboard-friendly drawers, light/dark theme, responsive layout.

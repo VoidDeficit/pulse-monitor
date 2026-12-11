@@ -14,6 +14,7 @@ const state = {
   view: "dashboard",
   detailMonitorId: null,
   monitorDetail: null,
+  announcements: null,
   detailRequestId: 0,
   routeSeq: 0,
   overview: null,
@@ -28,6 +29,7 @@ const TITLES = {
   incidents: ["Incidents", "Investigate, update and resolve outages."],
   maintenance: ["Maintenance", "Plan windows that pause incidents and show on the status page."],
   notifications: ["Notifications", "Send alerts to Discord, Slack, Telegram, email and more."],
+  announcements: ["Announcements", "Publish notices on the public status page."],
   "status-page": ["Status page", "Brand, group and publish your public page."],
   settings: ["Settings", "Account, retention and subscriber settings."],
 };
@@ -299,6 +301,7 @@ const routes = {
   incidents: loadIncidents,
   maintenance: loadMaintenance,
   notifications: loadNotifications,
+  announcements: loadAnnouncements,
   "status-page": loadStatusPage,
   settings: loadSettings,
 };
@@ -1614,6 +1617,104 @@ async function openIncidentDetail(id) {
   } catch (error) {
     openModal({ eyebrow: "Incident", title: "Error", body: `<div class="form-error">${esc(error.message)}</div>`, footer: `<button class="btn btn-ghost" type="button" data-close-dialog>Close</button>` });
   }
+}
+
+/* ------------------------------------------------------------------ announcements */
+async function loadAnnouncements() {
+  const data = await api("/api/admin/announcements");
+  state.announcements = data.announcements || [];
+  const view = $("#admin-view");
+  view.innerHTML = renderAnnouncements(state.announcements);
+  bindAnnouncements();
+  updateNavCounts();
+}
+
+function renderAnnouncements(announcements) {
+  const items = announcements.map((announcement) => `<div class="admin-list-item" data-announcement-card="${announcement.id}" data-search="${esc((announcement.title + " " + announcement.body).toLowerCase())}">
+    <span class="status-dot status-${announcement.published ? "up" : "paused"}"></span>
+    <div class="admin-list-copy">
+      <div class="admin-list-title">${esc(announcement.title)}
+        ${announcement.pinned ? `<span class="badge degraded">Pinned</span>` : ""}
+        ${announcement.published ? "" : `<span class="badge pending">Draft</span>`}
+      </div>
+      ${announcement.body ? `<div class="admin-list-summary">${esc(announcement.body.replace(/\s+/g, " ").slice(0, 180))}</div>` : ""}
+      <div class="admin-list-meta">
+        <span>${announcement.published ? "Published" : "Draft"}</span>
+        ${announcement.published_at ? `<span>·</span><span>${esc(fmtDate(announcement.published_at))}</span>` : ""}
+      </div>
+    </div>
+    <div class="admin-list-actions">
+      <button class="btn btn-ghost btn-sm" type="button" data-announcement-edit="${announcement.id}">${icon("edit")} Edit</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-announcement-delete="${announcement.id}" title="Delete">${icon("trash")}</button>
+    </div>
+  </div>`).join("");
+  return `<div class="page-head"><div><h1>Announcements</h1><p>${esc(TITLES.announcements[1])}</p></div><div class="page-actions"><button class="btn btn-primary btn-sm" type="button" data-new-announcement>${icon("plus")} New announcement</button></div></div>
+    <div class="panel"><div class="admin-list">${items || `<div class="empty-panel"><strong>No announcements yet</strong>Create an announcement to publish it on your status page.</div>`}</div></div>`;
+}
+
+function bindAnnouncements() {
+  $$("[data-new-announcement]").forEach((button) => button.addEventListener("click", () => openAnnouncementForm(null)));
+  $$("[data-announcement-edit]").forEach((button) => button.addEventListener("click", () => {
+    const announcement = state.announcements?.find((item) => String(item.id) === button.dataset.announcementEdit);
+    if (announcement) openAnnouncementForm(announcement);
+  }));
+  $$("[data-announcement-delete]").forEach((button) => button.addEventListener("click", async () => {
+    if (!(await confirmAction("Delete announcement?", "This announcement will be removed from the status page."))) return;
+    try {
+      await api(`/api/admin/announcements/${button.dataset.announcementDelete}`, { method: "DELETE" });
+      toast("Announcement deleted.");
+      await loadAnnouncements();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }));
+}
+
+function openAnnouncementForm(announcement) {
+  const isEdit = Boolean(announcement);
+  const a = announcement || { title: "", body: "", published: true, pinned: false };
+  openModal({
+    eyebrow: isEdit ? "Edit announcement" : "New announcement",
+    title: isEdit ? a.title : "New announcement",
+    body: `<form class="modal-form" id="announcement-form">
+      <div class="field"><label for="announcement-title">Title</label><input class="input" id="announcement-title" name="title" value="${esc(a.title)}" maxlength="160" required placeholder="Scheduled maintenance this weekend"></div>
+      <div class="field"><label for="announcement-body">Message</label><textarea class="textarea" id="announcement-body" name="body" rows="7" maxlength="5000" placeholder="Share an update with everyone visiting your status page.">${esc(a.body || "")}</textarea></div>
+      <label class="check-card"><input type="checkbox" name="published" ${a.published ? "checked" : ""}><span>Published<small>Visible on the public announcements page.</small></span></label>
+      <label class="check-card"><input type="checkbox" name="pinned" ${a.pinned ? "checked" : ""}><span>Pin to top<small>Keep this announcement above newer updates.</small></span></label>
+      <div class="form-error" id="modal-form-error" hidden></div>
+    </form>`,
+    footer: `<button class="btn btn-ghost" type="button" data-close-dialog>Cancel</button><button class="btn btn-primary" type="submit" form="announcement-form" id="announcement-save">${isEdit ? "Save changes" : "Publish announcement"}</button>`,
+    onOpen() {
+      const errorBox = $("#modal-form-error");
+      if (errorBox) {
+        errorBox.setAttribute("role", "alert");
+        errorBox.setAttribute("tabindex", "-1");
+        $("#admin-dialog-body").prepend(errorBox);
+      }
+      $("#announcement-form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        const save = $("#announcement-save");
+        save.disabled = true;
+        try {
+          const payload = {
+            title: data.get("title"),
+            body: data.get("body"),
+            published: data.has("published"),
+            pinned: data.has("pinned"),
+          };
+          if (isEdit) await api(`/api/admin/announcements/${announcement.id}`, { method: "PUT", body: payload });
+          else await api("/api/admin/announcements", { method: "POST", body: payload });
+          closeModal();
+          toast(isEdit ? "Announcement updated." : "Announcement published.");
+          await loadAnnouncements();
+        } catch (error) {
+          modalError(error.message);
+          save.disabled = false;
+        }
+      });
+    },
+  });
 }
 
 /* ------------------------------------------------------------------ maintenance */

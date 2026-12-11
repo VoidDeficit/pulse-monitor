@@ -78,7 +78,6 @@ pub async fn history_page(
         query.kind.as_deref().unwrap_or("all"),
         query.q.as_deref().unwrap_or(""),
         false,
-        false,
     )
     .await
 }
@@ -86,19 +85,34 @@ pub async fn history_page(
 pub async fn announcements_page(
     State(state): State<AppState>,
     Extension(nonce): Extension<Nonce>,
-    Query(query): Query<HistoryQuery>,
     headers: HeaderMap,
 ) -> Result<Html<String>, ApiError> {
-    render_history(
-        state,
-        nonce,
-        headers,
-        "incident",
-        query.q.as_deref().unwrap_or(""),
-        false,
-        true,
-    )
-    .await
+    let announcements = state.store.list_announcements(false).await?;
+    let config = state.store.status_page().await?;
+    let base = public_base(&state, &headers).await;
+    let context = json!({
+        "page_title": format!("Announcements · {}", config.title),
+        "page_description": format!("Announcements and status updates for {}.", config.title),
+        "canonical": format!("{base}/announcements"),
+        "nonce": nonce.0,
+        "asset_version": crate::web::assets::version(),
+        "accent": config.accent,
+        "accent_fg": crate::util::contrast_fg(&config.accent),
+        "theme_color": "#fafafa",
+        "body_class": "public",
+        "page_key": "announcements",
+        "status_page": config,
+        "announcements": announcements,
+        "active_nav": "announcements",
+        "current_year": chrono::Utc::now().year(),
+        "csrf": "",
+    });
+    let template = state
+        .templates
+        .get_template("announcements.html")
+        .map_err(ApiError::from)?;
+    let body = template.render(context).map_err(ApiError::from)?;
+    Ok(Html(body))
 }
 
 pub async fn maintenance_page(
@@ -114,7 +128,6 @@ pub async fn maintenance_page(
         "maintenance",
         query.q.as_deref().unwrap_or(""),
         true,
-        false,
     )
     .await
 }
@@ -126,7 +139,6 @@ async fn render_history(
     requested_kind: &str,
     search: &str,
     maintenance_page: bool,
-    announcements_page: bool,
 ) -> Result<Html<String>, ApiError> {
     let kind = match requested_kind {
         "incident" | "maintenance" => requested_kind,
@@ -134,8 +146,6 @@ async fn render_history(
     };
     let kind = if maintenance_page {
         "maintenance"
-    } else if announcements_page {
-        "incident"
     } else {
         kind
     };
@@ -152,17 +162,6 @@ async fn render_history(
             "Maintenance history",
             "/maintenance",
             format!("Scheduled maintenance history for {}.", config.title),
-        )
-    } else if announcements_page {
-        (
-            format!("Announcements · {}", config.title),
-            "announcements",
-            "Announcements",
-            "/announcements",
-            format!(
-                "Incident announcements and status updates for {}.",
-                config.title
-            ),
         )
     } else {
         (
@@ -195,7 +194,6 @@ async fn render_history(
         "search": search,
         "active_nav": nav,
         "heading": heading,
-        "announcements": announcements_page,
         "history_path": canonical_path,
         "current_year": chrono::Utc::now().year(),
         "csrf": "",

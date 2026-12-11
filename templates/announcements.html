@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+
+{% block head %}
+  <link rel="stylesheet" href="/static/public.css?v={{ asset_version }}">
+{% endblock %}
+
+{% block content %}
+  {% include "partials/public_header.html" %}
+
+  <main class="public-main announcements-main" id="main">
+    <div class="wrap">
+      <section class="announcements-hero">
+        <span class="eyebrow">Status updates</span>
+        <h1>Announcements</h1>
+        <p>Important notices and updates about {{ status_page.title }}.</p>
+      </section>
+
+      {% if announcements %}
+      <div class="announcement-list">
+        {% for announcement in announcements %}
+        <article class="announcement-card{% if announcement.pinned %} pinned{% endif %}">
+          <div class="announcement-head">
+            <div class="announcement-title-row">
+              {% if announcement.pinned %}<span class="announcement-pin">Pinned</span>{% endif %}
+              <h2>{{ announcement.title }}</h2>
+            </div>
+            <time datetime="{{ announcement.published_at|default(announcement.created_at) }}">{{ announcement.published_at|default(announcement.created_at)|dt }}</time>
+          </div>
+          {% if announcement.body %}
+          <div class="announcement-body">{{ announcement.body }}</div>
+          {% endif %}
+        </article>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="announcements-empty">
+        <span class="announcements-empty-icon" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M4 10v4a2 2 0 0 0 2 2h2l5 4V4L8 8H6a2 2 0 0 0-2 2Z"/><path d="M16 8a5 5 0 0 1 0 8"/><path d="M19 5a9 9 0 0 1 0 14"/></svg>
+        </span>
+        <strong>No announcements yet</strong>
+        <p>There are no announcements right now. Check back later for status updates.</p>
+      </div>
+      {% endif %}
+    </div>
+  </main>
+
+  {% include "partials/public_footer.html" %}
+  {% include "partials/public_dialogs.html" %}
+{% endblock %}
+
+{% block scripts %}
+  <script type="module" src="/static/public.js?v={{ asset_version }}"></script>
+{% endblock %}

@@ -295,6 +295,109 @@ impl Store {
         Ok(())
     }
 
+    pub async fn list_announcements(
+        &self,
+        include_drafts: bool,
+    ) -> anyhow::Result<Vec<Announcement>> {
+        Ok(sqlx::query_as::<_, Announcement>(
+            "SELECT * FROM announcements WHERE ? = 1 OR published = 1 \
+             ORDER BY pinned DESC, COALESCE(published_at, created_at) DESC, id DESC",
+        )
+        .bind(i64::from(include_drafts))
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn announcement(&self, id: i64) -> anyhow::Result<Option<Announcement>> {
+        Ok(
+            sqlx::query_as::<_, Announcement>("SELECT * FROM announcements WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn create_announcement(
+        &self,
+        payload: AnnouncementPayload,
+    ) -> anyhow::Result<Announcement> {
+        let title = payload.title.unwrap_or_default().trim().to_string();
+        if title.is_empty() || title.chars().count() > 160 {
+            crate::invalid!("Announcement title must be 1–160 characters.");
+        }
+        let body = payload.body.unwrap_or_default().trim().to_string();
+        if body.chars().count() > 5000 {
+            crate::invalid!("Announcement text must be 5000 characters or fewer.");
+        }
+        let published = payload.published.unwrap_or(true);
+        let pinned = payload.pinned.unwrap_or(false);
+        let now = now_iso();
+        let published_at = if published { Some(now.clone()) } else { None };
+        Ok(sqlx::query_as::<_, Announcement>(
+            "INSERT INTO announcements(title, body, published, pinned, published_at, created_at, updated_at) \
+             VALUES(?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        )
+        .bind(title)
+        .bind(body)
+        .bind(published)
+        .bind(pinned)
+        .bind(published_at)
+        .bind(&now)
+        .bind(&now)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    pub async fn update_announcement(
+        &self,
+        id: i64,
+        payload: AnnouncementPayload,
+    ) -> anyhow::Result<Option<Announcement>> {
+        let Some(existing) = self.announcement(id).await? else {
+            return Ok(None);
+        };
+        let title = payload.title.unwrap_or(existing.title).trim().to_string();
+        if title.is_empty() || title.chars().count() > 160 {
+            crate::invalid!("Announcement title must be 1–160 characters.");
+        }
+        let body = payload.body.unwrap_or(existing.body).trim().to_string();
+        if body.chars().count() > 5000 {
+            crate::invalid!("Announcement text must be 5000 characters or fewer.");
+        }
+        let published = payload.published.unwrap_or(existing.published);
+        let pinned = payload.pinned.unwrap_or(existing.pinned);
+        let now = now_iso();
+        let published_at = if published {
+            existing.published_at.or_else(|| Some(now.clone()))
+        } else {
+            None
+        };
+        Ok(Some(
+            sqlx::query_as::<_, Announcement>(
+                "UPDATE announcements SET title = ?, body = ?, published = ?, pinned = ?, \
+                 published_at = ?, updated_at = ? WHERE id = ? RETURNING *",
+            )
+            .bind(title)
+            .bind(body)
+            .bind(published)
+            .bind(pinned)
+            .bind(published_at)
+            .bind(&now)
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await?,
+        ))
+    }
+
+    pub async fn delete_announcement(&self, id: i64) -> anyhow::Result<bool> {
+        Ok(sqlx::query("DELETE FROM announcements WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?
+            .rows_affected()
+            > 0)
+    }
+
     pub async fn app_settings(&self) -> anyhow::Result<AppSettings> {
         let stored = self.get_setting("app").await?;
         Ok(stored

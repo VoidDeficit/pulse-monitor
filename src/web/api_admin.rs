@@ -936,6 +936,42 @@ fn sniff_image_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+pub async fn list_announcements(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({
+        "announcements": state.store.list_announcements(true).await?,
+    })))
+}
+
+pub async fn create_announcement(
+    State(state): State<AppState>,
+    Json(payload): Json<AnnouncementPayload>,
+) -> Result<Json<Announcement>, ApiError> {
+    Ok(Json(state.store.create_announcement(payload).await?))
+}
+
+pub async fn update_announcement(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(payload): Json<AnnouncementPayload>,
+) -> Result<Json<Announcement>, ApiError> {
+    state
+        .store
+        .update_announcement(id, payload)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("Announcement not found."))
+}
+
+pub async fn delete_announcement(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    if !state.store.delete_announcement(id).await? {
+        return Err(ApiError::not_found("Announcement not found."));
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
 pub async fn get_settings(
     State(state): State<AppState>,
     Extension(session): Extension<SessionInfo>,

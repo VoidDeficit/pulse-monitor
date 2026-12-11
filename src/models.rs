@@ -221,6 +221,26 @@ pub struct Subscriber {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct Announcement {
+    pub id: i64,
+    pub title: String,
+    pub body: String,
+    pub published: bool,
+    pub pinned: bool,
+    pub published_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AnnouncementPayload {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub published: Option<bool>,
+    pub pinned: Option<bool>,
+}
+
 #[derive(Debug, Clone, FromRow)]
 pub struct BrandLogo {
     pub id: i64,

@@ -32,6 +32,11 @@ pub fn environment() -> Environment<'static> {
         .expect("status template");
     env.add_template("history.html", include_str!("../../templates/history.html"))
         .expect("history template");
+    env.add_template(
+        "announcements.html",
+        include_str!("../../templates/announcements.html"),
+    )
+    .expect("announcements template");
     env.add_template("admin.html", include_str!("../../templates/admin.html"))
         .expect("admin template");
     env.add_template("login.html", include_str!("../../templates/login.html"))
