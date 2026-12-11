@@ -52,6 +52,7 @@ async fn public_and_admin_flow() {
     let html = String::from_utf8(body.to_vec()).unwrap();
     assert!(html.contains("Pulse"));
     assert!(html.contains("No monitors yet"));
+    assert!(!html.contains("href=\"/admin\""));
 
     let form = "setup_token=test-token&site_title=Test+Status&username=admin&password=correct-horse-battery&password_confirm=correct-horse-battery";
     let response = app
