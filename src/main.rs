@@ -35,6 +35,8 @@ async fn main() -> anyhow::Result<()> {
         None
     };
 
+    tokio::spawn(console_commands());
+
     let state = AppState::new(store, notifier, scheduler, config.clone());
     let app = router(state);
     let listener = tokio::net::TcpListener::bind((config.host.as_str(), config.port))
@@ -71,5 +73,38 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+async fn console_commands() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let command = parts.next().unwrap_or_default();
+        if command != "/login" {
+            println!(
+                "[Pulse] Unknown command. Available: /login --management-url URL --setup-key KEY"
+            );
+            continue;
+        }
+        let args: Vec<&str> = parts.collect();
+        println!("[Pulse] Running NetBird /login...");
+        match tokio::process::Command::new("/login")
+            .args(&args)
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::inherit())
+            .status()
+            .await
+        {
+            Ok(status) if status.success() => println!("[Pulse] /login finished."),
+            Ok(status) => println!("[Pulse] /login exited with {status}."),
+            Err(error) => println!("[Pulse] Could not run /login: {error}"),
+        }
     }
 }

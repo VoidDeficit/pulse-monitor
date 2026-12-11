@@ -37,8 +37,16 @@ The container includes the NetBird client. Set:
 /login --management-url https://netbird.example.com --setup-key SETUP_KEY
 ```
 
-Without arguments it falls back to `NETBIRD_MANAGEMENT_URL` and
-`NETBIRD_SETUP_KEY`. If the client is missing it runs the official installer
+From the Pelican server console you can run:
+
+```text
+/login --management-url https://netbird.example.com --setup-key SETUP_KEY
+```
+
+Pulse forwards `/login` to the helper without using a shell. Without arguments
+it falls back to `NETBIRD_MANAGEMENT_URL` and `NETBIRD_SETUP_KEY`.
+
+If the client is missing it runs the official installer
 (`curl -fsSL https://pkgs.netbird.io/install.sh | sh`) first, then:
 
 ```sh
