@@ -41,3 +41,12 @@ jobs:
           tags: ghcr.io/voiddeficit/pulse-monitor:pelican
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Verify image tools
+        run: |
+          docker run --rm --entrypoint sh ghcr.io/voiddeficit/pulse-monitor:pelican -c '
+            test -x /usr/local/bin/pulse
+            test -x /usr/local/bin/login
+            netbird --version
+            grep -q "management-url" /usr/local/bin/login
+          '
