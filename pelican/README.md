@@ -30,19 +30,19 @@ The container includes the NetBird client. Set:
 - **NetBird Setup Key** — your reusable setup key
 - **NetBird Auto Login** — `1` to run `/login` at startup, or `0` to keep it manual
 
-`/login` installs NetBird if needed, then connects. You can pass the NetBird
-arguments directly:
+`/login` starts NetBird in the background and logs to
+`data/netbird.log`. You can pass the NetBird arguments directly:
 
 ```sh
 /login --management-url https://netbird.example.com --setup-key SETUP_KEY
 ```
 
 Without arguments it falls back to `NETBIRD_MANAGEMENT_URL` and
-`NETBIRD_SETUP_KEY`. It runs the equivalent of:
+`NETBIRD_SETUP_KEY`. If the client is missing it runs the official installer
+(`curl -fsSL https://pkgs.netbird.io/install.sh | sh`) first, then:
 
 ```sh
-curl -fsSL https://pkgs.netbird.io/install.sh | sh
-netbird up --management-url ... --setup-key ...
+netbird up --foreground-mode --management-url ... --setup-key ...
 ```
 
 The connecting container must have access to `/dev/net/tun` and `NET_ADMIN`.

@@ -4,17 +4,20 @@ if ! command -v netbird >/dev/null 2>&1; then
   echo "Installing NetBird client..."
   curl -fsSL https://pkgs.netbird.io/install.sh | sh
 fi
-netbird service start >/dev/null 2>&1 || true
 
 if [ "$#" -gt 0 ]; then
-  echo "Connecting NetBird with supplied arguments..."
-  exec netbird up "$@"
-fi
-
-if [ -z "${NETBIRD_MANAGEMENT_URL:-}" ] || [ -z "${NETBIRD_SETUP_KEY:-}" ]; then
+  NETBIRD_ARGS=("$@")
+elif [ -n "${NETBIRD_MANAGEMENT_URL:-}" ] && [ -n "${NETBIRD_SETUP_KEY:-}" ]; then
+  NETBIRD_ARGS=(--management-url "${NETBIRD_MANAGEMENT_URL}" --setup-key "${NETBIRD_SETUP_KEY}")
+else
   echo "Usage: /login --management-url https://netbird.example.com --setup-key SETUP_KEY"
   echo "Or set NETBIRD_MANAGEMENT_URL and NETBIRD_SETUP_KEY in the environment."
   exit 1
 fi
-echo "Connecting NetBird to ${NETBIRD_MANAGEMENT_URL}..."
-exec netbird up --management-url "${NETBIRD_MANAGEMENT_URL}" --setup-key "${NETBIRD_SETUP_KEY}"
+
+echo "Starting NetBird in the background..."
+mkdir -p /home/container/data
+nohup netbird up --foreground-mode "${NETBIRD_ARGS[@]}" \
+  >>/home/container/data/netbird.log 2>&1 &
+sleep 1
+echo "NetBird started. Log: /home/container/data/netbird.log"

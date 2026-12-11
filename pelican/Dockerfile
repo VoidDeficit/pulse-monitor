@@ -19,9 +19,13 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libssl3 iputils-ping dnsutils curl \
     && rm -rf /var/lib/apt/lists/*
 
-# NetBird client is baked into the image. The same installer can be run later
-# with the /login command.
-RUN curl -fsSL https://pkgs.netbird.io/install.sh | sh
+# NetBird client is baked into the image. Extract the .deb instead of running
+# the package post-install script (Pelican containers have no init service).
+ARG NETBIRD_VERSION=0.85.0
+RUN curl -fsSL "https://pkgs.netbird.io/debian/pool/netbird_${NETBIRD_VERSION}_linux_amd64.deb" -o /tmp/netbird.deb \
+    && dpkg-deb -x /tmp/netbird.deb /tmp/netbird \
+    && install -m 0755 /tmp/netbird/usr/bin/netbird /usr/local/bin/netbird \
+    && rm -rf /tmp/netbird /tmp/netbird.deb
 
 COPY --from=builder /build/target/release/pulse /usr/local/bin/pulse
 COPY pelican/login /usr/local/bin/login
