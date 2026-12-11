@@ -1,0 +1,125 @@
+_comment: 'Pulse Monitor egg for Pelican Panel'
+meta:
+  version: PLCN_v3
+exported_at: '2026-12-11T19:21:50+00:00'
+name: 'Pulse Monitor'
+author: 'VoidDeficit'
+uuid: 7ffa8a2b-b6dc-4ae5-a462-8a3e83d992dc
+description: 'Self-hosted uptime monitoring and a clean public status page, built as a single Rust binary.'
+tags: {}
+features: {}
+docker_images:
+  'Pelican Rust': 'ghcr.io/pelican-eggs/yolks:rust_latest'
+file_denylist: {}
+startup_commands:
+  Default: |-
+    export PATH="/root/.cargo/bin:/usr/local/cargo/bin:$PATH"
+    if [ ! -x ./pulse ]; then
+      echo "Pulse binary is missing; rebuilding from source..."
+      CARGO_TARGET_DIR=/tmp/pulse-build cargo build --release --locked
+      cp /tmp/pulse-build/release/pulse ./pulse
+      rm -rf /tmp/pulse-build
+    fi
+    if [ "{{AUTO_UPDATE}}" = "1" ] && [ -d .git ]; then
+      echo "Updating Pulse from GitHub..."
+      git pull --ff-only
+      CARGO_TARGET_DIR=/tmp/pulse-build cargo build --release --locked
+      cp /tmp/pulse-build/release/pulse ./pulse
+      rm -rf /tmp/pulse-build
+    fi
+    export PULSE_HOST=0.0.0.0
+    export PULSE_PORT={{SERVER_PORT}}
+    export PULSE_DATA_DIR=/home/container/data
+    export PULSE_BASE_URL="{{PULSE_BASE_URL}}"
+    export PULSE_SECURE_COOKIES="{{PULSE_SECURE_COOKIES}}"
+    export PULSE_TRUST_PROXY="{{PULSE_TRUST_PROXY}}"
+    if [ -n "{{PULSE_SETUP_TOKEN}}" ]; then export PULSE_SETUP_TOKEN="{{PULSE_SETUP_TOKEN}}"; fi
+    exec ./pulse
+config:
+  files: {}
+  startup:
+    done: 'Pulse is running at'
+  logs: {}
+  stop: '^C'
+scripts:
+  installation:
+    script: |-
+      #!/bin/bash
+      set -euo pipefail
+      mkdir -p /mnt/server
+      cd /mnt/server
+      export PATH="/root/.cargo/bin:/usr/local/cargo/bin:$PATH"
+      if ! command -v git >/dev/null 2>&1 || ! command -v cargo >/dev/null 2>&1 || ! command -v cc >/dev/null 2>&1; then
+        apt-get update
+        apt-get install -y --no-install-recommends git ca-certificates build-essential pkg-config libssl-dev curl
+      fi
+      if ! command -v cargo >/dev/null 2>&1; then
+        echo "Rust toolchain not found in the installation image."
+        exit 1
+      fi
+      if [ -d .git ]; then
+        git pull --ff-only
+      else
+        git clone --depth 1 https://github.com/VoidDeficit/pulse-monitor.git .
+      fi
+      mkdir -p data
+      export CARGO_TARGET_DIR=/tmp/pulse-build
+      cargo build --release --locked
+      cp /tmp/pulse-build/release/pulse /mnt/server/pulse
+      chmod +x /mnt/server/pulse
+      rm -rf /tmp/pulse-build
+      echo "Pulse Monitor installation completed."
+      exit 0
+    container: 'ghcr.io/pelican-eggs/yolks:rust_latest'
+    entrypoint: bash
+variables:
+  - sort: 1
+    name: 'Auto Update'
+    description: 'Pull the latest Pulse source and rebuild when the server starts. This adds startup time.'
+    env_variable: AUTO_UPDATE
+    default_value: '0'
+    user_viewable: true
+    user_editable: true
+    rules:
+      - required
+      - boolean
+  - sort: 2
+    name: 'Public Base URL'
+    description: 'Public URL used in notifications and links, e.g. https://status.example.com. Leave empty if unknown.'
+    env_variable: PULSE_BASE_URL
+    default_value: ''
+    user_viewable: true
+    user_editable: true
+    rules:
+      - nullable
+      - string
+  - sort: 3
+    name: 'Secure Cookies'
+    description: 'Enable when Pulse is served over HTTPS. Adds Secure to the session cookie and enables HSTS.'
+    env_variable: PULSE_SECURE_COOKIES
+    default_value: '0'
+    user_viewable: true
+    user_editable: true
+    rules:
+      - required
+      - boolean
+  - sort: 4
+    name: 'Trust Proxy'
+    description: 'Trust X-Forwarded-* headers when running behind a reverse proxy.'
+    env_variable: PULSE_TRUST_PROXY
+    default_value: '0'
+    user_viewable: true
+    user_editable: true
+    rules:
+      - required
+      - boolean
+  - sort: 5
+    name: 'Setup Token'
+    description: 'Optional fixed first-run setup token. Leave empty to generate one and print it in the console.'
+    env_variable: PULSE_SETUP_TOKEN
+    default_value: ''
+    user_viewable: true
+    user_editable: true
+    rules:
+      - nullable
+      - string
