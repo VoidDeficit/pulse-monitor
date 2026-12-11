@@ -1,16 +1,35 @@
-# Pulse
+<p align="center">
+  <img src="static/logo.svg" width="128" height="128" alt="Pulse logo">
+</p>
 
-**Self-hosted uptime monitoring with a clean, modern status page — written in Rust.**
+<h1 align="center">Pulse</h1>
 
-Pulse watches your HTTP endpoints, TCP ports, DNS records and hosts, turns failures into incidents, and publishes a polished public status page. It borrows the workflow ideas that make Uptime Kuma useful, and the calm, information-dense presentation of a modern hosted status page — implemented from scratch as a single Rust binary with SQLite.
+<p align="center">
+  <strong>Self-hosted uptime monitoring with a clean, modern status page.</strong><br>
+  Watch HTTP, TCP, UDP, DNS, GameDig and push monitors from one Rust binary.
+  Incidents, maintenance, announcements and a polished public page — backed by SQLite.
+</p>
 
-![Pulse status page](docs/status-page.png)
+<p align="center">
+  <a href="https://github.com/VoidDeficit/pulse-monitor/releases/tag/v0.1.0-pre.1"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.0--pre.1-f97316?style=flat-square"></a>
+  <a href="https://github.com/VoidDeficit/pulse-monitor/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square"></a>
+  <img alt="Rust" src="https://img.shields.io/badge/rust-1.85%2B-orange?style=flat-square">
+  <a href="https://github.com/VoidDeficit/pulse-monitor/pkgs/container/pulse-monitor"><img alt="Docker" src="https://img.shields.io/badge/docker-ready-2496ED?style=flat-square"></a>
+  <img alt="NetBird" src="https://img.shields.io/badge/netbird-optional-22c55e?style=flat-square">
+  <img alt="Telemetry" src="https://img.shields.io/badge/telemetry-none-22c55e?style=flat-square">
+</p>
 
-![Pulse admin dashboard](docs/admin.png)
+<hr>
 
-Long monitor forms scroll inside the dialog while the action footer stays visible, including on small or zoomed viewports:
+> [!WARNING]
+> **Pulse is in active development.** Expect changes between pre-releases.
+> Back up your data before upgrading, and review the security guidance below
+> before exposing an instance to the public internet.
 
-![Pulse monitor form on a short viewport](docs/admin-monitor-modal.png)
+<p align="center">
+  <img src="docs/status-page.png" alt="Pulse public status page" width="100%">
+</p>
+<p align="center"><sub>Public status page · services, 90-day uptime and incident history</sub></p>
 
 ## Features
 
@@ -28,6 +47,18 @@ Long monitor forms scroll inside the dialog while the action footer stays visibl
 - **One-click backup** — download a consistent SQLite snapshot of the entire instance.
 - **Secure console** — first-run setup, Argon2id password hashing, server-side sessions, CSRF protection, rate-limited login and security headers.
 - **One binary, one database** — SQLite in WAL mode, embedded templates and assets, no Node.js build step and no external runtime.
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/admin.png" alt="Pulse admin dashboard" width="100%">
+</p>
+<p align="center"><sub>Admin dashboard · monitor health, incidents and checks</sub></p>
+
+<p align="center">
+  <img src="docs/admin-monitor-modal.png" alt="Pulse monitor form on a short viewport" width="70%">
+</p>
+<p align="center"><sub>Monitor form · scrolls inside the dialog with a sticky footer</sub></p>
 
 ## Quick start
 
