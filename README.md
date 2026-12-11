@@ -83,6 +83,27 @@ You can also set a known token with `PULSE_SETUP_TOKEN`. The public status page 
 
 The database and configuration live in `./data` by default. Back up that directory or use **Admin → Settings → Download backup**.
 
+## Prebuilt release
+
+Download the prebuilt Linux x86_64 binary from the current pre-release:
+
+```bash
+curl -LO https://github.com/VoidDeficit/pulse-monitor/releases/download/v0.1.0-pre.1/pulse-monitor-linux-x86_64.tar.gz
+tar -xzf pulse-monitor-linux-x86_64.tar.gz
+PULSE_DATA_DIR=./data ./pulse
+```
+
+The archive includes the binary, README, `.env.example` and `docker-compose.yml`.
+Requires a current Linux x86_64 system with `libssl3` (Debian/Ubuntu packages are available).
+
+The matching prebuilt container image is versioned:
+
+```bash
+docker run -d --name pulse -p 3001:3001 -v pulse-data:/data ghcr.io/voiddeficit/pulse-monitor:v0.1.0-pre.1
+```
+
+Or use the moving `latest` tag with `docker compose up -d`.
+
 ## Docker
 
 ```bash
