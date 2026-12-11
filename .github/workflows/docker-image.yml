@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    tags: ['v*']
     paths:
       - 'src/**'
       - 'templates/**'
@@ -40,7 +41,9 @@ jobs:
           file: Dockerfile
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/voiddeficit/pulse-monitor:latest
+          tags: |
+            ghcr.io/voiddeficit/pulse-monitor:latest
+            ghcr.io/voiddeficit/pulse-monitor:${{ github.ref_name }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
