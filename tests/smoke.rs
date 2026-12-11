@@ -83,6 +83,23 @@ async fn public_and_admin_flow() {
         .clone()
         .oneshot(
             Request::builder()
+                .uri("/announcements")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(html.contains("Announcements"));
+    assert!(html.contains("No announcements yet"));
+    assert!(html.contains("href=\"/announcements\""));
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
                 .uri("/admin")
                 .header(header::COOKIE, &cookie)
                 .body(Body::empty())

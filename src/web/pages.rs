@@ -78,6 +78,25 @@ pub async fn history_page(
         query.kind.as_deref().unwrap_or("all"),
         query.q.as_deref().unwrap_or(""),
         false,
+        false,
+    )
+    .await
+}
+
+pub async fn announcements_page(
+    State(state): State<AppState>,
+    Extension(nonce): Extension<Nonce>,
+    Query(query): Query<HistoryQuery>,
+    headers: HeaderMap,
+) -> Result<Html<String>, ApiError> {
+    render_history(
+        state,
+        nonce,
+        headers,
+        "incident",
+        query.q.as_deref().unwrap_or(""),
+        false,
+        true,
     )
     .await
 }
@@ -95,6 +114,7 @@ pub async fn maintenance_page(
         "maintenance",
         query.q.as_deref().unwrap_or(""),
         true,
+        false,
     )
     .await
 }
@@ -106,6 +126,7 @@ async fn render_history(
     requested_kind: &str,
     search: &str,
     maintenance_page: bool,
+    announcements_page: bool,
 ) -> Result<Html<String>, ApiError> {
     let kind = match requested_kind {
         "incident" | "maintenance" => requested_kind,
@@ -113,6 +134,8 @@ async fn render_history(
     };
     let kind = if maintenance_page {
         "maintenance"
+    } else if announcements_page {
+        "incident"
     } else {
         kind
     };
@@ -122,12 +145,24 @@ async fn render_history(
     let maintenance_count = state.store.count_maintenance().await?;
     let config = state.store.status_page().await?;
     let base = public_base(&state, &headers).await;
-    let (page_title, nav, heading, canonical_path) = if maintenance_page {
+    let (page_title, nav, heading, canonical_path, page_description) = if maintenance_page {
         (
             format!("Maintenance history · {}", config.title),
             "maintenance",
             "Maintenance history",
             "/maintenance",
+            format!("Scheduled maintenance history for {}.", config.title),
+        )
+    } else if announcements_page {
+        (
+            format!("Announcements · {}", config.title),
+            "announcements",
+            "Announcements",
+            "/announcements",
+            format!(
+                "Incident announcements and status updates for {}.",
+                config.title
+            ),
         )
     } else {
         (
@@ -135,11 +170,12 @@ async fn render_history(
             "history",
             "History",
             "/history",
+            format!("Incident and maintenance history for {}.", config.title),
         )
     };
     let context = json!({
         "page_title": page_title,
-        "page_description": format!("Incident and maintenance history for {}.", config.title),
+        "page_description": page_description,
         "canonical": format!("{base}{canonical_path}"),
         "nonce": nonce.0,
         "asset_version": crate::web::assets::version(),
@@ -159,6 +195,8 @@ async fn render_history(
         "search": search,
         "active_nav": nav,
         "heading": heading,
+        "announcements": announcements_page,
+        "history_path": canonical_path,
         "current_year": chrono::Utc::now().year(),
         "csrf": "",
         "canonical_base": base,

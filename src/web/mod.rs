@@ -298,6 +298,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(pages::status_page))
         .route("/history", get(pages::history_page))
+        .route("/announcements", get(pages::announcements_page))
         .route("/maintenance", get(pages::maintenance_page))
         .route("/monitor/{id}", get(pages::monitor_redirect))
         .route("/login", get(pages::login_page).post(pages::login_submit))

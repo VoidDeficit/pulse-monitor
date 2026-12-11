@@ -133,6 +133,7 @@ Notifications are delivered asynchronously. Failures are stored on the integrati
 | --- | --- |
 | `GET /` | Public status page. |
 | `GET /history` | Incident and maintenance history. |
+| `GET /announcements` | Incident announcements and updates. |
 | `GET /maintenance` | Maintenance-only history. |
 | `GET /brand/logo` | Uploaded brand logo bytes, with ETag revalidation; 404 when none is uploaded. |
 | `GET /api/status` | JSON snapshot used by the live status page. |
