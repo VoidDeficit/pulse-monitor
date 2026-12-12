@@ -40,6 +40,7 @@ async fn public_and_admin_flow() {
 
     let notifier = Notifier::start(store.clone(), config.base_url.clone());
     let state = AppState::new(store.clone(), notifier, None, config);
+    let snapshot_cache = state.snapshot_cache.clone();
     let app = router(state);
 
     let response = app
@@ -52,6 +53,8 @@ async fn public_and_admin_flow() {
     let html = String::from_utf8(body.to_vec()).unwrap();
     assert!(html.contains("Pulse"));
     assert!(html.contains("No monitors yet"));
+    assert!(html.contains("id=\"badge-dialog\""));
+    assert!(html.contains("id=\"day-dialog\""));
     assert!(!html.contains("href=\"/admin\""));
 
     let form = "setup_token=test-token&site_title=Test+Status&username=admin&password=correct-horse-battery&password_confirm=correct-horse-battery";
@@ -315,6 +318,247 @@ async fn public_and_admin_flow() {
     let body = response.into_body().collect().await.unwrap().to_bytes();
     let created: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let monitor_id = created["id"].as_i64().unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(html.contains("class=\"monitor-row js-monitor\" role=\"button\""));
+    assert!(html.contains("class=\"badge-trigger\""));
+    assert!(html.contains(&format!("data-badge-monitor=\"{monitor_id}\"")));
+    assert!(html.contains("title=\"Embed badges for Test monitor\""));
+    assert!(html.contains("aria-label=\"Embed badges for Test monitor\""));
+    assert!(html.contains("class=\"group-availability\""));
+    assert!(html.contains("class=\"bars group-bars\""));
+    assert!(html.contains("data-badge-group=\"1\""));
+    assert!(html.contains("data-group-uptime=\"1\""));
+    assert!(html.contains("data-history-controls"));
+    assert!(html.contains("data-history-timeframe"));
+    assert!(html.contains("data-history-monitor"));
+    assert!(html.contains("class=\"history-timezone\""));
+    assert!(html.contains("Times in UTC"));
+    assert!(html.contains("data-up-count="));
+    assert!(html.contains("data-down-count="));
+    assert!(html.contains("data-monitor-name=\"Test monitor\""));
+    assert!(!html.contains("data-response"));
+    assert!(!html.contains("data-day-response"));
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/badge/group/1.svg")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/svg+xml; charset=utf-8"
+    );
+
+    let now = chrono::Utc::now();
+    let start = (now - chrono::Duration::minutes(5))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let end = (now + chrono::Duration::hours(1))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+
+    let visible_body = serde_json::json!({
+        "title": "Visible maintenance",
+        "summary": "Monitors should stay visible.",
+        "start_at": start,
+        "end_at": end,
+        "affects_all": false,
+        "hide_monitors": false,
+        "monitor_ids": [monitor_id],
+    });
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/admin/maintenance")
+                .header(header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(visible_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let visible_maintenance: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(visible_maintenance["hide_monitors"], false);
+    let visible_id = visible_maintenance["id"].as_i64().unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let snapshot: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(snapshot["counts"]["total"], 1);
+    assert_eq!(snapshot["groups"][0]["monitors"][0]["name"], "Test monitor");
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/admin/maintenance/{visible_id}"))
+                .header(header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let hidden_body = serde_json::json!({
+        "title": "Hidden maintenance",
+        "summary": "Monitors should disappear while this window is active.",
+        "start_at": start,
+        "end_at": end,
+        "affects_all": false,
+        "hide_monitors": true,
+        "monitor_ids": [monitor_id],
+    });
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/admin/maintenance")
+                .header(header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(hidden_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let hidden_maintenance: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(hidden_maintenance["hide_monitors"], true);
+    let hidden_id = hidden_maintenance["id"].as_i64().unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/admin/maintenance/{hidden_id}"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let admin_maintenance: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(admin_maintenance["hide_monitors"], true);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let snapshot: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(snapshot["counts"]["total"], 0);
+    assert!(snapshot["groups"].as_array().unwrap().is_empty());
+    assert_eq!(snapshot["maintenances"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["maintenances"][0]["title"], "Hidden maintenance");
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/monitors/{monitor_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/admin/monitors/{monitor_id}/detail"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = app
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(html.contains("alert-banner maintenance"));
+    assert!(html.contains("Hidden maintenance"));
+    assert!(!html.contains("js-monitor"));
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/admin/maintenance/{hidden_id}"))
+                .header(header::COOKIE, &cookie)
+                .header("x-csrf-token", &csrf)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let snapshot: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(snapshot["counts"]["total"], 1);
+    assert_eq!(snapshot["groups"][0]["monitors"][0]["name"], "Test monitor");
 
     let response = app
         .clone()
@@ -664,6 +908,80 @@ async fn public_and_admin_flow() {
     assert_eq!(detail["checks_page"]["page_count"], 7);
     assert_eq!(detail["has_more_checks"], true);
 
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/monitors/{monitor_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let public_detail: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(public_detail["monitor"]["response_ms"].is_null());
+    assert!(
+        public_detail["recent_checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|check| check["response_ms"].is_null())
+    );
+    let public_history = public_detail["monitor"]["history"].as_array().unwrap();
+    assert_eq!(public_history.len(), 90);
+    assert!(
+        public_history
+            .iter()
+            .all(|bar| bar["avg_response_ms"].is_null())
+    );
+    assert!(
+        public_history
+            .iter()
+            .any(|bar| bar["up_count"].as_i64().unwrap_or(0) > 0)
+    );
+
+    *snapshot_cache.lock().await = None;
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let snapshot: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let public_group = &snapshot["groups"][0];
+    assert!(public_group["uptime_90d"].is_number());
+    assert!(public_group["history"].as_array().unwrap().is_empty());
+    let public_monitor = &public_group["monitors"][0];
+    assert!(public_monitor["response_ms"].is_null());
+    assert!(
+        public_monitor["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|bar| bar["avg_response_ms"].is_null())
+    );
+
+    let response = app
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(!html.contains("data-response"));
+    assert!(!html.contains("data-day-response"));
+    assert!(!html.contains("Response time"));
+    assert!(html.contains("data-up-count="));
+
     let first = app
         .clone()
         .oneshot(
@@ -749,6 +1067,28 @@ async fn public_and_admin_flow() {
         )
         .await
         .unwrap();
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/history")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(html.contains("data-history-controls"));
+    assert!(html.contains("data-kind=\"incident\""));
+    assert!(html.contains("data-timestamp="));
+    assert!(html.contains("class=\"history-weekday\""));
+    assert!(html.contains("data-history-timeframe"));
+    assert!(html.contains("data-history-monitor"));
+    assert!(html.contains("Automatic event"));
+
     let response = app
         .clone()
         .oneshot(

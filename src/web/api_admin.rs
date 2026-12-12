@@ -593,6 +593,7 @@ pub async fn create_maintenance(
             end,
             &payload.monitor_ids.unwrap_or_default(),
             payload.affects_all.unwrap_or(false),
+            payload.hide_monitors.unwrap_or(false),
         )
         .await?;
     Ok(Json(json!(item)))

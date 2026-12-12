@@ -2,8 +2,8 @@ use minijinja::value::Value;
 use minijinja::{AutoEscape, Environment};
 
 use crate::util::{
-    UTC_FORMAT, format_date, format_datetime, humanize_duration, month_label, percent,
-    response_label, status_label, truncate,
+    UTC_FORMAT, bar_style, duration_between, format_date, format_datetime, humanize_duration,
+    month_label, percent, response_label, status_label, truncate,
 };
 
 fn value_f64(value: &Value) -> Option<f64> {
@@ -68,6 +68,11 @@ pub fn environment() -> Environment<'static> {
         include_str!("../../templates/partials/history_list.html"),
     )
     .expect("history list");
+    env.add_template(
+        "partials/history_controls.html",
+        include_str!("../../templates/partials/history_controls.html"),
+    )
+    .expect("history controls");
 
     env.add_filter("dt", |value: Value| {
         format_datetime(value.as_str(), UTC_FORMAT)
@@ -119,11 +124,24 @@ pub fn environment() -> Environment<'static> {
     env.add_filter("month_abbr", |value: Value| {
         format_datetime(value.as_str(), "%b")
     });
+    env.add_filter("weekday_abbr", |value: Value| {
+        format_datetime(value.as_str(), "%a")
+    });
     env.add_filter("year_num", |value: Value| {
         format_datetime(value.as_str(), "%Y")
     });
     env.add_filter("time_hm", |value: Value| {
         format_datetime(value.as_str(), "%H:%M")
+    });
+    env.add_filter("duration_between", |start: Value, end: Value| {
+        duration_between(start.as_str(), end.as_str())
+    });
+    env.add_filter("bar_style", |up: Value, degraded: Value, down: Value| {
+        bar_style(
+            up.as_i64().unwrap_or(0),
+            degraded.as_i64().unwrap_or(0),
+            down.as_i64().unwrap_or(0),
+        )
     });
     env.add_filter("urlencode", |value: Value| {
         let encoded: String =

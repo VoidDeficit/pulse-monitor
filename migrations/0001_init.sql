@@ -147,6 +147,7 @@ CREATE TABLE IF NOT EXISTS maintenance (
     end_at TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'scheduled',
     affects_all INTEGER NOT NULL DEFAULT 0,
+    hide_monitors INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );

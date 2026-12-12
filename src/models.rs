@@ -171,6 +171,7 @@ pub struct MaintenanceView {
     pub status: String,
     pub effective_status: String,
     pub affects_all: bool,
+    pub hide_monitors: bool,
     pub created_at: String,
     pub updated_at: String,
     pub is_active: bool,
@@ -267,6 +268,10 @@ pub struct Bar {
     pub percentage: Option<f64>,
     pub avg_response_ms: Option<f64>,
     pub count: i64,
+    pub up_count: i64,
+    pub down_count: i64,
+    pub degraded_count: i64,
+    pub maintenance_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -295,6 +300,8 @@ pub struct GroupView {
     pub name: String,
     pub description: Option<String>,
     pub status: String,
+    pub uptime_90d: Option<f64>,
+    pub history: Vec<Bar>,
     pub monitor_count: usize,
     pub monitors: Vec<MonitorView>,
 }
@@ -495,6 +502,7 @@ pub struct MaintenancePayload {
     pub end_at: Option<String>,
     pub status: Option<String>,
     pub affects_all: Option<bool>,
+    pub hide_monitors: Option<bool>,
     pub monitor_ids: Option<Vec<i64>>,
     pub message: Option<String>,
 }

@@ -325,6 +325,7 @@ pub fn router(state: AppState) -> Router {
             get(api_public::push).post(api_public::push),
         )
         .route("/badge.svg", get(api_public::overall_badge))
+        .route("/badge/group/{id}", get(api_public::group_badge))
         .route("/badge/{id}", get(api_public::monitor_badge))
         .route("/feed.xml", get(api_public::feed_xml))
         .route("/feed.json", get(api_public::feed_json))

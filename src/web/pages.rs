@@ -8,7 +8,7 @@ use serde_json::json;
 use std::net::SocketAddr;
 use tracing::error;
 
-use crate::models::{LoginForm, SetupForm, StatusPagePayload};
+use crate::models::{HistoryItem, LoginForm, SetupForm, StatusPagePayload};
 use crate::security::{password_policy, safe_next, verify_password};
 use crate::status;
 use crate::util::{html_escape, now_iso, safe_json_for_html};
@@ -36,7 +36,9 @@ pub async fn status_page(
 ) -> Result<Html<String>, ApiError> {
     let snapshot = state.snapshot().await?;
     let config = state.store.status_page().await?;
-    let recent = state.store.recent_history(5).await?;
+    let recent = state.store.recent_history(20).await?;
+    let history_groups = status::group_history(&recent);
+    let announcement_count = state.store.list_announcements(false).await?.len();
     let base = public_base(&state, &headers).await;
     let context = json!({
         "page_title": format!("{} · Status", config.title),
@@ -52,6 +54,12 @@ pub async fn status_page(
         "status_page": config,
         "snapshot": snapshot,
         "recent_history": recent,
+        "history_groups": history_groups,
+        "history_counts": history_counts(&recent, announcement_count),
+        "history_kind": "all",
+        "history_search": "",
+        "history_path": "/",
+        "history_maintenance_page": false,
         "active_nav": "status",
         "current_year": chrono::Utc::now().year(),
         "csrf": "",
@@ -149,10 +157,13 @@ async fn render_history(
     } else {
         kind
     };
-    let items = state.store.history(kind, search, 120, 0).await?;
+    let items = if maintenance_page {
+        state.store.history("maintenance", "", 120, 0).await?
+    } else {
+        state.store.history("all", "", 120, 0).await?
+    };
     let groups = status::group_history(&items);
-    let incident_count = state.store.count_incidents(None).await?;
-    let maintenance_count = state.store.count_maintenance().await?;
+    let announcement_count = state.store.list_announcements(false).await?.len();
     let config = state.store.status_page().await?;
     let base = public_base(&state, &headers).await;
     let (page_title, nav, heading, canonical_path, page_description) = if maintenance_page {
@@ -185,16 +196,15 @@ async fn render_history(
         "page_key": "history",
         "status_page": config,
         "history_groups": groups,
-        "history_counts": {
-            "all": incident_count + maintenance_count,
-            "incident": incident_count,
-            "maintenance": maintenance_count,
-        },
+        "history_counts": history_counts(&items, announcement_count),
         "kind": kind,
         "search": search,
+        "history_kind": kind,
+        "history_search": search,
+        "history_path": canonical_path,
+        "history_maintenance_page": maintenance_page,
         "active_nav": nav,
         "heading": heading,
-        "history_path": canonical_path,
         "current_year": chrono::Utc::now().year(),
         "csrf": "",
         "canonical_base": base,
@@ -783,6 +793,20 @@ pub async fn public_base(state: &AppState, headers: &HeaderMap) -> String {
         "http".to_string()
     };
     format!("{scheme}://{host}")
+}
+
+fn history_counts(items: &[HistoryItem], announcements: usize) -> serde_json::Value {
+    let incidents = items.iter().filter(|item| item.kind == "incident").count();
+    let maintenance = items
+        .iter()
+        .filter(|item| item.kind == "maintenance")
+        .count();
+    json!({
+        "all": items.len(),
+        "incident": incidents,
+        "maintenance": maintenance,
+        "announcement": announcements,
+    })
 }
 
 pub fn json_error(status: StatusCode, message: &str) -> Response {

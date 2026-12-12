@@ -1,7 +1,7 @@
 services:
   pulse:
-    image: ghcr.io/voiddeficit/pulse-monitor:latest
-    build: .
+    image: ${PULSE_IMAGE:-ghcr.io/voiddeficit/pulse-monitor:latest}
+    pull_policy: always
     container_name: pulse
     restart: unless-stopped
     stdin_open: true

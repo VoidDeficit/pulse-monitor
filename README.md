@@ -34,16 +34,17 @@
 ## Features
 
 - **Monitor types** — HTTP(S), keyword, TCP port, UDP ping, ICMP ping, DNS, GameDig game-server queries, push heartbeats and manual components.
-- **Uptime that adds up** — 24h, 7d, 30d and 90-day uptime, daily history bars and response-time graphs.
-- **Monitor drill-down** — click any monitor for heartbeats, a 24-hour response chart, recent checks and paging history, linked incidents and its configuration snapshot.
+- **Uptime that adds up** — 24h, 7d, 30d and 90-day uptime, daily history bars and admin response-time graphs.
+- **Monitor drill-down** — click any monitor for heartbeats, 90-day history and recent checks; click a daily bar for a day-detail card with availability, uptime/outage durations and status segments.
 - **Automatic incidents** — failures create incidents after the configured retries; recovery resolves them.
-- **Planned maintenance** — suppress noise during a window, show it publicly and post updates.
+- **Planned maintenance** — suppress noise during a window, show it publicly and post updates. Optionally hide affected monitors from the public page while the window is active.
 - **Announcements** — publish notices from the admin console and pin important updates on a dedicated public page.
 - **Notifications** — Discord, Slack, Telegram, ntfy, SMTP email and generic JSON webhooks.
 - **Status page subscribers** — visitors can subscribe by email; an SMTP integration can deliver incident updates to them.
-- **A status page that looks like a product** — glass header, service groups, 90-day bars, incident timeline, keyboard-friendly drawers, light/dark theme, responsive layout.
+- **A status page that looks like a product** — glass header, service groups with aggregate 90-day availability, per-monitor bars, a filterable event timeline with monitor/timeframe filters, keyboard-friendly drawers, light/dark theme, responsive layout.
+- **Privacy-first public data** — response times stay in the admin console; public snapshots, monitor details and history expose only availability and status data.
 - **Brand logo uploads** — PNG, JPEG, GIF, WebP or sanitized SVG up to 1 MiB, stored in SQLite so database backups include it; external HTTPS or data-image URLs still work.
-- **Public plumbing** — RSS and JSON feeds, SVG badges, health endpoint, manifest, canonical metadata.
+- **Public plumbing** — RSS and JSON feeds, SVG badges with one-click embed snippets, health endpoint, manifest, canonical metadata.
 - **One-click backup** — download a consistent SQLite snapshot of the entire instance.
 - **Secure console** — first-run setup, Argon2id password hashing, server-side sessions, CSRF protection, rate-limited login and security headers.
 - **One binary, one database** — SQLite in WAL mode, embedded templates and assets, no Node.js build step and no external runtime.
@@ -106,11 +107,21 @@ Or use the moving `latest` tag with `docker compose up -d`.
 
 ## Docker
 
+The image is built and pushed by the GitHub Actions workflow. Pull it and start
+the container; no local build is needed:
+
 ```bash
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
 
 Then visit `http://localhost:3001/setup`.
+
+Pin a specific release with `PULSE_IMAGE`:
+
+```bash
+PULSE_IMAGE=ghcr.io/voiddeficit/pulse-monitor:v0.1.0-pre.2 docker compose up -d
+```
 
 The image includes `ping`, `dig`, `curl`, CA certificates and the **NetBird client**. Data is persisted in the named volume `pulse-data`; NetBird identity data persists in `pulse-netbird` (both explicitly named in `docker-compose.yml`). Back up Pulse with:
 
@@ -175,7 +186,7 @@ Each check supports interval, timeout, retries, retry interval, a slow-response 
 
 - Automatic incidents are created once failures exceed the configured retry count and resolved when checks recover.
 - Manual incidents support investigating / identified / monitoring / resolved states, severities, affected services and a public update timeline.
-- Maintenance windows apply to selected services or all services. During an active window the public page shows maintenance instead of an outage, and automatic incidents are suppressed; checks are still recorded but excluded from uptime.
+- Maintenance windows apply to selected services or all services. During an active window the public page shows maintenance instead of an outage, and automatic incidents are suppressed; checks are still recorded but excluded from uptime. Set **Hide monitors** to omit affected monitors from the public page entirely while the window is active.
 
 ## Notifications
 
@@ -209,9 +220,28 @@ Notifications are delivered asynchronously. Failures are stored on the integrati
 | `POST /api/subscribe` | `{ "email": "..." }` — subscribe to status updates. |
 | `GET/POST /api/push/{token}` | Push-monitor heartbeat. |
 | `GET /badge.svg` | Overall status badge. |
+| `GET /badge/group/{id}` | Group status badge (`/badge/group/1.svg` also works). |
 | `GET /badge/{id}` | Monitor status badge (`/badge/1.svg` also works). |
 | `GET /feed.xml`, `/feed.json` | RSS and JSON Feed. |
 | `GET /healthz` | Liveness and uptime JSON. |
+
+### Status badges
+
+Pulse serves SVG badges at `/badge.svg` for the overall page, `/badge/group/{id}.svg` for a service group and `/badge/{id}.svg` for a single monitor (the `.svg` suffix is optional on monitor and group badges). On the public status page, the `</>` button beside each group's aggregate availability and each monitor's uptime opens an **Embed badges** dialog with live previews and copy-ready snippets.
+
+```markdown
+![Pulse status](https://status.example.com/badge.svg)
+![Pulse status](https://status.example.com/badge/group/1.svg)
+![Pulse status](https://status.example.com/badge/1.svg)
+```
+
+```html
+<img src="https://status.example.com/badge.svg" alt="Pulse status">
+<img src="https://status.example.com/badge/group/1.svg" alt="Pulse status">
+<img src="https://status.example.com/badge/1.svg" alt="Pulse status">
+```
+
+Replace `https://status.example.com` with your instance's public URL.
 
 ## Architecture
 

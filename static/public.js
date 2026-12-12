@@ -42,11 +42,6 @@ function fmtPct(value) {
   return typeof value === "number" && Number.isFinite(value) ? `${value.toFixed(2)}%` : "—";
 }
 
-function fmtMs(value) {
-  if (typeof value !== "number" || !Number.isFinite(value)) return "—";
-  return value < 1000 ? `${value.toFixed(0)} ms` : `${(value / 1000).toFixed(2)} s`;
-}
-
 function fmtDuration(seconds) {
   const value = Math.max(0, Number(seconds) || 0);
   if (value < 60) return `${Math.round(value)}s`;
@@ -87,6 +82,14 @@ function barClass(percentage) {
   if (percentage >= 95) return "bar-degraded";
   if (percentage >= 90) return "bar-partial";
   return "bar-down";
+}
+
+function barStyle(up, degraded, down) {
+  const total = up + degraded + down;
+  if (!total) return "";
+  const downEnd = (down / total) * 100;
+  const degradedEnd = ((down + degraded) / total) * 100;
+  return `background:linear-gradient(to top,var(--down) 0%,var(--down) ${downEnd.toFixed(3)}%,var(--degraded) ${downEnd.toFixed(3)}%,var(--degraded) ${degradedEnd.toFixed(3)}%,var(--ok) ${degradedEnd.toFixed(3)}%,var(--ok) 100%)`;
 }
 
 function openDialog(dialog) {
@@ -241,37 +244,19 @@ function monitorDialogContent(detail) {
   const ssl = detail.ssl_expiry
     ? `${fmtUtc(detail.ssl_expiry, false)}${sslLeft ? ` · ${sslLeft}` : ""}`
     : "Not available";
-  const responseChecks = checks.filter((check) => typeof check.response_ms === "number").reverse();
-  let chart = `<div class="chart-empty">No response time samples yet.</div>`;
-  if (responseChecks.length >= 1) {
-    const width = 640;
-    const height = 110;
-    const pad = 8;
-    const max = Math.max(...responseChecks.map((check) => check.response_ms), 50);
-    const step = (width - pad * 2) / Math.max(1, responseChecks.length - 1);
-    const points = responseChecks.map((check, index) => {
-      const x = pad + index * step;
-      const y = height - pad - (check.response_ms / max) * (height - pad * 2);
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    }).join(" ");
-    const dots = responseChecks.map((check, index) => {
-      const x = pad + index * step;
-      const y = height - pad - (check.response_ms / max) * (height - pad * 2);
-      const color = check.status === "down" ? "var(--down)" : check.status === "degraded" ? "var(--degraded)" : "var(--accent)";
-      return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.2" fill="${color}"><title>${esc(fmtUtc(check.checked_at))} · ${esc(fmtMs(check.response_ms))}</title></circle>`;
-    }).join("");
-    chart = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Response time for recent checks" preserveAspectRatio="none">
-      <line x1="${pad}" y1="${height - pad}" x2="${width - pad}" y2="${height - pad}" stroke="var(--border)" stroke-width="1"/>
-      <polyline points="${points}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
-      ${dots}
-    </svg>`;
-  }
   const checkRows = checks.length ? checks.slice(0, 14).map((check) => `
     <div class="check-row ${esc(check.in_maintenance ? "maintenance" : check.status)}">
       <span class="check-dot"></span>
       <span class="check-message">${esc(check.message || (check.in_maintenance ? "Maintenance check" : "No message"))}</span>
-      <span class="check-meta">${esc(fmtMs(check.response_ms))} · ${esc(fmtUtc(check.checked_at))}</span>
+      <span class="check-meta">${esc(fmtUtc(check.checked_at))}</span>
     </div>`).join("") : `<div class="check-row"><span class="check-dot"></span><span class="check-message">No checks recorded yet.</span></div>`;
+  const bars = history.map((bar) => {
+    const barTitle = `${bar.date} · ${bar.percentage === null ? "No data" : fmtPct(bar.percentage)} uptime`;
+    const up = Number(bar.up_count) || 0;
+    const degraded = Number(bar.degraded_count) || 0;
+    const down = Number(bar.down_count) || 0;
+    return `<span class="bar ${barClass(bar.percentage)}" data-date="${esc(bar.date)}" data-day-uptime="${bar.percentage === null ? "" : bar.percentage}" data-count="${bar.count || 0}" data-up-count="${up}" data-down-count="${down}" data-degraded-count="${degraded}" data-maintenance-count="${Number(bar.maintenance_count) || 0}" data-monitor-name="${esc(monitor.name)}" data-interval="${esc(monitor.interval_seconds || 60)}" style="${esc(barStyle(up, degraded, down))}" title="${esc(barTitle)}"></span>`;
+  }).join("");
   return `
     ${detailHead({
       eyebrow: monitor.type === "manual" ? "Manual component" : `${monitor.type} monitor`,
@@ -281,8 +266,7 @@ function monitorDialogContent(detail) {
     <div class="detail-stats">
       ${stats.map(([label, value]) => `<div class="detail-stat"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join("")}
     </div>
-    <div class="detail-stats" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-top:-12px">
-      <div class="detail-stat"><span>Response</span><strong>${esc(fmtMs(monitor.response_ms))}</strong></div>
+    <div class="detail-stats" style="grid-template-columns:repeat(2,minmax(0,1fr));margin-top:-12px">
       <div class="detail-stat"><span>Last check</span><strong style="font-size:12px;line-height:1.4">${esc(lastCheck)}</strong></div>
       <div class="detail-stat"><span>TLS certificate</span><strong style="font-size:12px;line-height:1.4">${esc(ssl)}</strong></div>
     </div>
@@ -290,16 +274,9 @@ function monitorDialogContent(detail) {
     <div class="detail-section">
       <h4>90-day uptime <span>${esc(fmtPct(uptime))}</span></h4>
       <div class="detail-bars" role="img" aria-label="90-day uptime ${esc(fmtPct(uptime))}">
-        ${history.map((bar) => {
-          const barTitle = `${bar.date} · ${bar.percentage === null ? "No data" : fmtPct(bar.percentage)} uptime`;
-          return `<span class="bar ${barClass(bar.percentage)}" data-date="${esc(bar.date)}" data-day-uptime="${bar.percentage === null ? "" : bar.percentage}" data-count="${bar.count || 0}" data-day-response="${bar.avg_response_ms === null ? "" : bar.avg_response_ms}" title="${esc(barTitle)}"></span>`;
-        }).join("")}
+        ${bars}
       </div>
       <div class="bars-scale"><span>90 days ago</span><span>Today</span></div>
-    </div>
-    <div class="detail-section">
-      <h4>Response time</h4>
-      <div class="chart-wrap">${chart}</div>
     </div>
     <div class="detail-section">
       <h4>Recent checks <span>${Math.min(14, checks.length)} of ${checks.length} shown</span></h4>
@@ -433,7 +410,17 @@ async function showMaintenance(id) {
 
 function setupDetailLinks() {
   $$(".js-monitor").forEach((row) => {
-    row.addEventListener("click", () => showMonitor(row.dataset.monitorId));
+    const open = () => showMonitor(row.dataset.monitorId);
+    row.addEventListener("click", (event) => {
+      if (event.target.closest("[data-badge-monitor]")) return;
+      open();
+    });
+    row.addEventListener("keydown", (event) => {
+      if (event.target !== row) return;
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      open();
+    });
   });
   $$(".js-incident").forEach((button) => {
     button.addEventListener("click", (event) => {
@@ -449,8 +436,232 @@ function setupDetailLinks() {
   });
 }
 
-function setHero(overall, headline, description) {
-  const title = $("#overall-headline");
+async function copyText(value) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch (error) {}
+  }
+  const area = document.createElement("textarea");
+  area.value = value;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.top = "0";
+  area.style.left = "-9999px";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.focus();
+  area.select();
+  area.setSelectionRange(0, value.length);
+  let copied = false;
+  try {
+    copied = document.execCommand("copy");
+  } catch (error) {
+    copied = false;
+  } finally {
+    area.remove();
+  }
+  return copied;
+}
+
+function badgeSnippet(label, value) {
+  return `
+    <div class="badge-snippet">
+      <div class="badge-snippet-head">
+        <span>${esc(label)}</span>
+        <button class="badge-copy" type="button" data-copy-snippet>Copy</button>
+      </div>
+      <code>${esc(value)}</code>
+    </div>`;
+}
+
+function badgeDialogSection({ title, subtitle, url, alt }) {
+  const markdown = `![Pulse status](${url})`;
+  const html = `<img src="${url}" alt="Pulse status">`;
+  return `
+    <section class="badge-section">
+      <div class="badge-section-head">
+        <h3>${esc(title)}</h3>
+        ${subtitle ? `<span>${esc(subtitle)}</span>` : ""}
+      </div>
+      <div class="badge-preview">
+        <img src="${esc(url)}" alt="${esc(alt)}" loading="lazy" decoding="async">
+      </div>
+      ${badgeSnippet("Markdown", markdown)}
+      ${badgeSnippet("HTML", html)}
+      ${badgeSnippet("Direct URL", url)}
+    </section>`;
+}
+
+function badgeDialogContent({ monitorId, monitorName, groupId, groupName }) {
+  const origin = window.location.origin;
+  const statusUrl = `${origin}/badge.svg`;
+  const group = Boolean(groupId);
+  const scopeUrl = group
+    ? `${origin}/badge/group/${encodeURIComponent(groupId)}.svg`
+    : `${origin}/badge/${encodeURIComponent(monitorId)}.svg`;
+  const scopeName = group ? groupName : monitorName;
+  const scopeTitle = group ? "Group badge" : "Monitor badge";
+  return `
+    <p class="badge-intro">Use these badges to show live status wherever your project is documented or deployed. Every snippet updates automatically.</p>
+    ${badgeDialogSection({
+      title: "Status page badge",
+      subtitle: "Overall status",
+      url: statusUrl,
+      alt: "Pulse status",
+    })}
+    ${badgeDialogSection({
+      title: scopeTitle,
+      subtitle: scopeName,
+      url: scopeUrl,
+      alt: `Pulse status for ${scopeName}`,
+    })}`;
+}
+
+function setupBadgeEmbeds() {
+  const dialog = $("#badge-dialog");
+  const body = $("#badge-dialog-body");
+  if (!dialog || !body) return;
+  $$("[data-badge-monitor], [data-badge-group]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const monitorId = button.dataset.badgeMonitor;
+      const groupId = button.dataset.badgeGroup;
+      if (!monitorId && !groupId) return;
+      const detail = $("#detail-dialog");
+      if (detail?.open) closeDialog(detail);
+      $("#badge-dialog-title").textContent = "Embed badges";
+      body.innerHTML = badgeDialogContent({
+        monitorId,
+        monitorName: button.dataset.monitorName || "Monitor",
+        groupId,
+        groupName: button.dataset.groupName || "Service group",
+      });
+      openDialog(dialog);
+    });
+  });
+  body.addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-copy-snippet]");
+    if (!button) return;
+    const snippet = button.closest(".badge-snippet")?.querySelector("code");
+    if (!snippet) return;
+    const value = snippet.textContent.trim();
+    if (!value) return;
+    const copied = await copyText(value);
+    if (!copied) {
+      toast("Could not copy to the clipboard.", "error");
+      return;
+    }
+    button.textContent = "Copied";
+    button.classList.add("copied");
+    clearTimeout(Number(button.dataset.resetTimer || 0));
+    const timer = window.setTimeout(() => {
+      button.textContent = "Copy";
+      button.classList.remove("copied");
+    }, 1500);
+    button.dataset.resetTimer = String(timer);
+  });
+}
+
+function fmtDayDate(value) {
+  const date = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "UTC",
+    weekday: "long",
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  }).format(date);
+}
+
+function dayRow(kind, label, status, count, interval) {
+  const seconds = Math.min(Math.max(0, count) * interval, 24 * 60 * 60);
+  return `
+    <div class="day-row">
+      <span class="day-row-label"><span class="day-dot ${kind}"></span>${esc(label)}</span>
+      <span class="day-row-status">${esc(status)}</span>
+      <strong>${esc(fmtDuration(seconds))}</strong>
+    </div>`;
+}
+
+function dayDialogContent({ date, interval, percentage, up, down, degraded, maintenance }) {
+  const checks = up + down + degraded;
+  const total = checks + maintenance;
+  const percentageText = percentage === null || !Number.isFinite(percentage)
+    ? "No data"
+    : `${percentage.toFixed(2)}%`;
+  let segments = `<span class="day-segment empty" style="width:100%"></span>`;
+  if (total > 0) {
+    const segment = (kind, count) => count > 0
+      ? `<span class="day-segment ${kind}" style="width:${((count / total) * 100).toFixed(3)}%"></span>`
+      : "";
+    segments = [
+      segment("ok", up),
+      segment("degraded", degraded),
+      segment("down", down),
+      segment("maintenance", maintenance),
+    ].join("");
+  }
+  const rows = [];
+  if (checks > 0) {
+    rows.push(dayRow("ok", "Uptime", "Operational", up, interval));
+    rows.push(dayRow("down", "Outage", "Outage", down, interval));
+  }
+  if (degraded > 0) rows.push(dayRow("degraded", "Degraded", "Degraded", degraded, interval));
+  if (maintenance > 0) rows.push(dayRow("maintenance", "Maintenance", "Maintenance", maintenance, interval));
+  const note = checks > 0
+    ? `${checks} check${checks === 1 ? "" : "s"} recorded · ${fmtDuration(interval)} monitoring interval`
+    : maintenance > 0
+      ? `${maintenance} maintenance check${maintenance === 1 ? "" : "s"} recorded · ${fmtDuration(interval)} monitoring interval`
+      : "No monitoring checks were recorded on this day.";
+  return `
+    <div class="day-availability">
+      <span>Availability</span>
+      <strong class="${percentage === null ? "is-empty" : ""}">${esc(percentageText)}</strong>
+    </div>
+    <div class="day-segments" role="img" aria-label="Availability breakdown for ${esc(date)}">${segments}</div>
+    <div class="day-rows">${rows.join("")}</div>
+    <p class="day-note">${esc(note)}</p>`;
+}
+
+function showDayDetail(bar) {
+  const dialog = $("#day-dialog");
+  const body = $("#day-dialog-body");
+  if (!dialog || !body) return;
+  const date = bar.dataset.date || "";
+  const interval = Math.max(1, Number(bar.dataset.interval) || 60);
+  const rawPercentage = bar.dataset.dayUptime;
+  const percentage = rawPercentage === "" ? null : Number(rawPercentage);
+  $("#day-dialog-eyebrow").textContent = bar.dataset.monitorName || "Monitor";
+  $("#day-dialog-title").textContent = fmtDayDate(date);
+  body.innerHTML = dayDialogContent({
+    date,
+    interval,
+    percentage: Number.isFinite(percentage) ? percentage : null,
+    up: Number(bar.dataset.upCount) || 0,
+    down: Number(bar.dataset.downCount) || 0,
+    degraded: Number(bar.dataset.degradedCount) || 0,
+    maintenance: Number(bar.dataset.maintenanceCount) || 0,
+  });
+  openDialog(dialog);
+}
+
+function setupDayDetails() {
+  const dialog = $("#day-dialog");
+  if (!dialog) return;
+  document.addEventListener("click", (event) => {
+    const bar = event.target.closest(".bar[data-date]:not(.group-bar)");
+    if (!bar) return;
+    event.preventDefault();
+    event.stopPropagation();
+    showDayDetail(bar);
+  }, true);
+}
+
+function setHero(overall, headline, description) {  const title = $("#overall-headline");
   if (!title) return;
   title.textContent = headline;
   const descriptionNode = $("#overall-description");
@@ -497,6 +708,14 @@ function setupLiveStatus() {
           const dot = container?.querySelector(".status-dot");
           if (dot) dot.className = `status-dot status-${group.status}`;
         }
+        const groupUptime = document.querySelector(
+          `[data-group-uptime="${group.id ?? "other"}"]`,
+        );
+        if (groupUptime) {
+          groupUptime.textContent = fmtPct(group.uptime_90d);
+          const wrap = groupUptime.closest(".group-uptime");
+          if (wrap) wrap.className = `group-uptime status-${group.status}`;
+        }
         for (const monitor of group.monitors) byId.set(String(monitor.id), monitor);
       }
       $$("[data-monitor-id]").forEach((row) => {
@@ -508,8 +727,6 @@ function setupLiveStatus() {
         if (label) label.textContent = STATUS_LABELS[monitor.status] || monitor.status;
         const uptime = row.querySelector("[data-uptime]");
         if (uptime) uptime.textContent = fmtPct(monitor.uptime_90d);
-        const responseTime = row.querySelector("[data-response]");
-        if (responseTime) responseTime.textContent = fmtMs(monitor.response_ms);
       });
       const nextMonitorIds = new Set(byId.keys());
       const membershipChanged =
@@ -543,41 +760,111 @@ function setupLiveStatus() {
 
 function setupHistoryFilters() {
   const controls = $("[data-history-controls]");
-  if (!controls) return;
+  const results = $("#history-results");
+  if (!controls || !results) return;
   const tabs = $$("[data-kind-filter]", controls);
   const search = $(".js-history-search", controls);
-  const entries = $$("#history-results .history-entry");
+  const searchForm = $(".js-history-search-form", controls);
+  const timeframe = $("[data-history-timeframe]", controls);
+  const monitor = $("[data-history-monitor]", controls);
   const empty = $("#history-empty");
+  const entries = $$(".history-entry", results);
+  const ranges = {
+    "24h": 24 * 60 * 60 * 1000,
+    "7d": 7 * 24 * 60 * 60 * 1000,
+    "30d": 30 * 24 * 60 * 60 * 1000,
+    "90d": 90 * 24 * 60 * 60 * 1000,
+    "365d": 365 * 24 * 60 * 60 * 1000,
+  };
+  const params = new URLSearchParams(window.location.search);
   let kind = tabs.find((tab) => tab.classList.contains("active"))?.dataset.kindFilter || "all";
+
+  function setKind(next) {
+    kind = next;
+    tabs.forEach((tab) => {
+      const active = tab.dataset.kindFilter === kind;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-pressed", String(active));
+    });
+  }
+
+  const requestedKind = params.get("kind");
+  if (["incident", "maintenance"].includes(requestedKind) && tabs.some((tab) => tab.dataset.kindFilter === requestedKind)) {
+    setKind(requestedKind);
+  }
+
+  if (search && !search.value) search.value = params.get("q") || "";
   let query = (search?.value || "").trim().toLowerCase();
+  const requestedRange = params.get("range");
+  if (timeframe && requestedRange && Object.prototype.hasOwnProperty.call(ranges, requestedRange)) {
+    timeframe.value = requestedRange;
+  }
+  let range = timeframe?.value || "all";
+
+  if (monitor) {
+    const seen = new Map();
+    $$("[data-monitor-id][data-monitor-name]", results).forEach((node) => {
+      const id = node.dataset.monitorId;
+      const name = node.dataset.monitorName;
+      if (id && name && !seen.has(id)) seen.set(id, name);
+    });
+    Array.from(seen.entries())
+      .sort((a, b) => a[1].localeCompare(b[1]))
+      .forEach(([id, name]) => {
+        const option = document.createElement("option");
+        option.value = id;
+        option.textContent = name;
+        monitor.appendChild(option);
+      });
+    const requestedMonitor = params.get("history_monitor");
+    if (requestedMonitor && seen.has(requestedMonitor)) monitor.value = requestedMonitor;
+  }
+  let monitorId = monitor?.value || "all";
 
   function apply() {
+    const cutoff = ranges[range] ? Date.now() - ranges[range] : null;
     let visible = 0;
     for (const entry of entries) {
       const kindMatch = kind === "all" || entry.dataset.kind === kind;
       const queryMatch = !query || (entry.dataset.search || "").includes(query);
-      const show = kindMatch && queryMatch;
+      const timestamp = Date.parse(entry.dataset.timestamp || "");
+      const timeMatch = cutoff === null || (Number.isFinite(timestamp) && timestamp >= cutoff);
+      const monitorIds = (entry.dataset.monitorIds || "").split(/\s+/).filter(Boolean);
+      const monitorMatch = monitorId === "all" || entry.dataset.monitorScope === "all" || monitorIds.includes(monitorId);
+      const show = kindMatch && queryMatch && timeMatch && monitorMatch;
       entry.hidden = !show;
       if (show) visible += 1;
     }
-    $$("[data-month-group]").forEach((group) => {
+    $$("[data-month-group]", results).forEach((group) => {
       group.hidden = !group.querySelector(".history-entry:not([hidden])");
     });
-    if (empty) empty.hidden = visible !== 0 || entries.length === 0;
-    const params = new URLSearchParams(window.location.search);
+    if (empty) {
+      empty.hidden = visible !== 0;
+      empty.textContent = entries.length === 0
+        ? empty.dataset.emptyLabel || "No history entries yet."
+        : "No matching history entries.";
+    }
     if (kind === "all") params.delete("kind"); else params.set("kind", kind);
-    if (query) params.set("q", query); else params.delete("q");
+    if (query && search?.value.trim()) params.set("q", search.value.trim()); else params.delete("q");
+    if (range === "all") params.delete("range"); else params.set("range", range);
+    if (monitorId === "all") params.delete("history_monitor"); else params.set("history_monitor", monitorId);
     const next = `${window.location.pathname}${params.toString() ? `?${params}` : ""}`;
     window.history.replaceState({}, "", next);
   }
 
   tabs.forEach((tab) => {
     tab.addEventListener("click", () => {
-      tabs.forEach((item) => item.classList.toggle("active", item === tab));
-      kind = tab.dataset.kindFilter || "all";
+      setKind(tab.dataset.kindFilter || "all");
       apply();
     });
   });
+  if (searchForm) {
+    searchForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      query = (search?.value || "").trim().toLowerCase();
+      apply();
+    });
+  }
   if (search) {
     let timer = 0;
     search.addEventListener("input", () => {
@@ -586,6 +873,18 @@ function setupHistoryFilters() {
         query = search.value.trim().toLowerCase();
         apply();
       }, 80);
+    });
+  }
+  if (timeframe) {
+    timeframe.addEventListener("change", () => {
+      range = timeframe.value;
+      apply();
+    });
+  }
+  if (monitor) {
+    monitor.addEventListener("change", () => {
+      monitorId = monitor.value;
+      apply();
     });
   }
   apply();
@@ -695,7 +994,6 @@ function setupBarTooltips() {
   document.body.appendChild(popover);
   let timer = 0;
   let activeBar = null;
-  let suppressClick = false;
 
   function statusFor(percentage) {
     if (percentage === null) return ["", "No data", "var(--pending)"];
@@ -716,7 +1014,6 @@ function setupBarTooltips() {
     const percentage = percentageRaw === "" ? null : Number(percentageRaw);
     const [, label, color] = statusFor(percentage);
     const count = Number(bar.dataset.count || 0);
-    const response = bar.dataset.dayResponse;
     popover.innerHTML = `
       <div class="bar-popover-head">
         <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/></svg>
@@ -729,7 +1026,7 @@ function setupBarTooltips() {
         <strong>${esc(label)}</strong>
         <span class="bar-popover-count">${count ? `${count} checks` : "No checks"}</span>
       </div>
-      ${response && Number.isFinite(Number(response)) ? `<div class="bar-popover-response">Average response ${esc(fmtMs(Number(response)))}</div>` : ""}`;
+      <div class="bar-popover-hint">${bar.classList.contains("group-bar") ? "Group availability" : "Click for day details"}</div>`;
     popover.setAttribute("aria-hidden", "false");
     if (supportsPopover && !popover.matches(":popover-open")) popover.showPopover();
     const rect = bar.getBoundingClientRect();
@@ -776,29 +1073,7 @@ function setupBarTooltips() {
     if (event.target instanceof HTMLDialogElement) hide();
   }, true);
   window.addEventListener("resize", hide);
-  document.addEventListener("pointerdown", (event) => {
-    if (event.pointerType === "touch") {
-      const bar = event.target.closest(".bar[data-date]");
-      if (bar) {
-        event.preventDefault();
-        event.stopPropagation();
-        clearTimeout(timer);
-        show(bar);
-        suppressClick = true;
-        window.setTimeout(() => { suppressClick = false; }, 600);
-        return;
-      }
-    }
-    hide();
-  });
-  document.addEventListener("click", (event) => {
-    if (!suppressClick) return;
-    const bar = event.target.closest(".bar[data-date]");
-    if (!bar) return;
-    event.preventDefault();
-    event.stopPropagation();
-    suppressClick = false;
-  }, true);
+  document.addEventListener("pointerdown", hide);
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") hide();
   });
@@ -820,6 +1095,9 @@ setupDialogs();
 setupGroups();
 setupSubscribe();
 setupDetailLinks();
+setupBadgeEmbeds();
+setupDayDetails();
+setupHistoryFilters();
 setupSettingsPopover();
 setupBarTooltips();
 setupLiveStatus();

@@ -12,43 +12,25 @@
       <section class="history-hero">
         <span class="eyebrow">Transparency log</span>
         <h1>{{ heading }}</h1>
-        <p>{% if announcements %}Incident announcements and status updates in one place.{% else %}Every outage, incident update and scheduled maintenance window in one place.{% endif %} Times are shown in UTC.</p>
+        <p>Every outage, incident update and scheduled maintenance window in one place. Filter by type, monitor or timeframe. Times are shown in UTC.</p>
       </section>
 
-      <div class="history-controls">
-        {% if not announcements %}
-        <div class="filter-tabs" aria-label="Filter history">
-          <a class="filter-tab {% if kind == 'all' %}active{% endif %}" href="/history{% if search %}?q={{ search|urlencode }}{% endif %}">All <span class="filter-count">{{ history_counts.all }}</span></a>
-          <a class="filter-tab {% if kind == 'incident' %}active{% endif %}" href="/history?kind=incident{% if search %}&q={{ search|urlencode }}{% endif %}">Incidents <span class="filter-count">{{ history_counts.incident }}</span></a>
-          <a class="filter-tab {% if kind == 'maintenance' %}active{% endif %}" href="/history?kind=maintenance{% if search %}&q={{ search|urlencode }}{% endif %}">Maintenance <span class="filter-count">{{ history_counts.maintenance }}</span></a>
-        </div>
-        {% endif %}
-        <form class="search-wrap" method="get" action="{{ history_path }}">
-          {% if kind != 'all' and not announcements %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
-          <span class="sr-only">{% if announcements %}Search announcements{% else %}Search history{% endif %}</span>
-          <svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
-          <input class="input" type="search" name="q" placeholder="{% if announcements %}Search announcements…{% else %}Search incidents and maintenance…{% endif %}" value="{{ search }}">
-        </form>
-        <a class="btn btn-ghost btn-sm" href="/feed.xml" title="RSS feed">
-          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M5 5a14 14 0 0 1 14 14M5 11a8 8 0 0 1 8 8M5 17h.01"/></svg>
-          Feed
-        </a>
-      </div>
+      {% include "partials/history_controls.html" %}
 
       <div id="history-results">
         {% if history_groups %}
           {% for month, items in history_groups %}
           <section class="month-group" data-month-group>
-            <h2 class="month-label">{{ month|month_label }}</h2>
+            <h2 class="month-label">{{ month|month_label }}<span class="month-count">{{ items|length }}</span></h2>
             <div class="history-list">
               {% set history_items = items %}
               {% include "partials/history_list.html" %}
             </div>
           </section>
           {% endfor %}
-          <div class="history-empty" id="history-empty" hidden>No matching history entries.</div>
+          <div class="history-empty" id="history-empty" data-empty-label="No history entries yet. Incidents and maintenance windows will appear here." hidden>No matching history entries.</div>
         {% else %}
-          <div class="history-empty">{% if announcements %}No announcements yet. Incident updates will appear here.{% else %}No history entries yet. Incidents and maintenance windows will appear here.{% endif %}</div>
+          <div class="history-empty" id="history-empty" data-empty-label="No history entries yet. Incidents and maintenance windows will appear here.">No history entries yet. Incidents and maintenance windows will appear here.</div>
         {% endif %}
       </div>
     </div>

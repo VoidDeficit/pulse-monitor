@@ -21,7 +21,25 @@ const state = {
   incidents: null,
   maintenance: null,
   subscribers: null,
+  selectedMonitors: new Set(),
 };
+
+const HOLD_MS = 550;
+const HOLD_SELECTOR = [
+  "[data-delete]",
+  "[data-detail-delete]",
+  "[data-incident-delete]",
+  "[data-announcement-delete]",
+  "[data-maintenance-delete]",
+  "[data-notification-delete]",
+  "[data-group-delete]",
+  "[data-subscriber-delete]",
+  "[data-bulk='delete']",
+].join(",");
+
+function reduceMotion() {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
 
 const TITLES = {
   dashboard: ["Dashboard", "Live overview of your monitors and incidents."],
@@ -180,29 +198,168 @@ function toast(message, type = "ok") {
   const stack = $("#toast-stack");
   const node = document.createElement("div");
   node.className = `toast ${type === "error" ? "error" : "ok"}`;
+  node.setAttribute("role", type === "error" ? "alert" : "status");
   node.innerHTML = `<span class="status-dot ${type === "error" ? "status-down" : "status-up"}"></span><span>${esc(message)}</span>`;
   stack.appendChild(node);
+  if (type !== "error") burstParticles(node, { count: 11, spread: 58 });
   setTimeout(() => node.remove(), 4500);
 }
 
-async function api(path, options = {}) {
-  const response = await fetch(path, {
-    method: options.method || "GET",
-    headers: {
-      "Content-Type": "application/json",
-      "X-CSRF-Token": state.csrf,
-      ...(options.headers || {}),
-    },
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-    cache: "no-store",
-  });
-  if (response.status === 401) {
-    window.location.href = "/login?next=/admin";
-    throw new Error("Session expired.");
+/* ---------------------------------------------------------- progress + motion */
+const progress = (() => {
+  let element = null;
+  let fill = null;
+  let active = 0;
+  let indeterminate = 0;
+  let startedAt = 0;
+  let hideTimer = 0;
+  let completeTimer = 0;
+
+  function ensure() {
+    element = $("#admin-progress");
+    if (!element) document.body.insertAdjacentHTML("afterbegin", '<div class="admin-progress" id="admin-progress" role="progressbar" aria-label="Loading" aria-hidden="true"><span class="admin-progress-fill"></span></div>');
+    element = $("#admin-progress");
+    fill = $(".admin-progress-fill", element);
   }
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
-  return data;
+
+  function clearTimers() {
+    clearTimeout(hideTimer);
+    clearTimeout(completeTimer);
+  }
+
+  function start(mode = "mutation") {
+    if (!fill) ensure();
+    clearTimers();
+    if (active === 0) {
+      startedAt = performance.now();
+      element.classList.remove("is-complete");
+      element.classList.add("is-active");
+      element.setAttribute("aria-hidden", "false");
+      fill.style.width = "6%";
+      requestAnimationFrame(() => {
+        if (!element.classList.contains("is-indeterminate")) fill.style.width = "34%";
+      });
+    }
+    active += 1;
+    if (mode === "route") indeterminate += 1;
+    element.classList.toggle("is-indeterminate", indeterminate > 0);
+    element.setAttribute("aria-valuetext", mode === "route" ? "Loading" : "Saving");
+  }
+
+  function end() {
+    if (!fill) return;
+    active = Math.max(0, active - 1);
+    if (active > 0) return;
+    indeterminate = 0;
+    element.classList.remove("is-indeterminate");
+    const remaining = Math.max(0, 340 - (performance.now() - startedAt));
+    hideTimer = window.setTimeout(() => {
+      fill.style.width = "100%";
+      element.classList.add("is-complete");
+      completeTimer = window.setTimeout(() => {
+        element.classList.remove("is-active", "is-complete");
+        element.setAttribute("aria-hidden", "true");
+        element.removeAttribute("aria-valuetext");
+        fill.style.width = "0%";
+      }, 260);
+    }, remaining);
+  }
+
+  function reset() {
+    if (!fill) ensure();
+    active = 0;
+    indeterminate = 0;
+    clearTimers();
+    element.classList.remove("is-active", "is-complete", "is-indeterminate");
+    element.setAttribute("aria-hidden", "true");
+    fill.style.width = "0%";
+  }
+
+  return { start, end, reset };
+})();
+
+function progressStart(mode) {
+  progress.start(mode);
+}
+
+function progressEnd() {
+  progress.end();
+}
+
+function burstParticles(target, { count = 10, spread = 54 } = {}) {
+  if (reduceMotion() || !target) return;
+  const rect = target.getBoundingClientRect();
+  if (!rect.width && !rect.height) return;
+  const layer = document.createElement("div");
+  layer.className = "particle-layer";
+  layer.setAttribute("aria-hidden", "true");
+  layer.style.left = `${rect.left + rect.width / 2}px`;
+  layer.style.top = `${rect.top + Math.min(rect.height / 2, 30)}px`;
+  const palette = ["var(--accent)", "var(--ok)", "var(--degraded)", "var(--accent)"];
+  for (let index = 0; index < count; index += 1) {
+    const particle = document.createElement("span");
+    const angle = (-Math.PI / 2) + (Math.random() - 0.5) * Math.PI * 1.7;
+    const distance = spread * (0.35 + Math.random() * 0.75);
+    const size = 2.5 + Math.random() * 4;
+    particle.className = "particle";
+    particle.style.setProperty("--dx", `${Math.cos(angle) * distance}px`);
+    particle.style.setProperty("--dy", `${Math.sin(angle) * distance}px`);
+    particle.style.setProperty("--size", `${size.toFixed(1)}px`);
+    particle.style.setProperty("--particle-color", palette[index % palette.length]);
+    particle.style.setProperty("--rot", `${Math.round((Math.random() - 0.5) * 260)}deg`);
+    particle.style.animationDelay = `${Math.round(Math.random() * 45)}ms`;
+    layer.appendChild(particle);
+  }
+  document.body.appendChild(layer);
+  setTimeout(() => layer.remove(), 820);
+}
+
+function flashSaveButton(button) {
+  if (!button || !button.isConnected) return;
+  if (!button.matches("button.btn-primary, button[type='submit']") || button.classList.contains("btn-danger")) return;
+  button.classList.remove("save-success");
+  void button.offsetWidth;
+  button.classList.add("save-success");
+  setTimeout(() => button.classList.remove("save-success"), 900);
+}
+
+function activeSubmitButton() {
+  const active = document.activeElement;
+  const button = active?.closest?.("button");
+  if (button) return button;
+  const form = active?.form || active?.closest?.("form");
+  return form ? $("button[type='submit']", form) : null;
+}
+
+async function api(path, options = {}) {
+  const method = (options.method || "GET").toUpperCase();
+  const mutation = method !== "GET";
+  const submitter = mutation ? activeSubmitButton() : null;
+  if (mutation) progressStart("mutation");
+  let succeeded = false;
+  try {
+    const response = await fetch(path, {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": state.csrf,
+        ...(options.headers || {}),
+      },
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      cache: "no-store",
+    });
+    if (response.status === 401) {
+      window.location.href = "/login?next=/admin";
+      throw new Error("Session expired.");
+    }
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
+    succeeded = true;
+    return data;
+  } finally {
+    if (mutation) progressEnd();
+    if (succeeded) flashSaveButton(submitter);
+  }
 }
 
 function openModal({ eyebrow = "Pulse", title, body = "", footer = "", small = false, onOpen }) {
@@ -273,8 +430,11 @@ function updateNavCounts() {
   if (monitorCount) monitorCount.textContent = String(state.monitors.length);
   const incidentCount = $("[data-nav-count='incidents']");
   if (incidentCount) {
+    const overviewIncidents = state.overview?.active_incidents;
+    const overviewCount = state.overview?.stats?.active_incidents;
     const active =
-      state.overview?.active_incidents ??
+      overviewCount ??
+      (Array.isArray(overviewIncidents) ? overviewIncidents.length : null) ??
       (state.incidents
         ? state.incidents.filter((incident) => incident.status !== "resolved").length
         : boot.stats?.active_incidents ?? 0);
@@ -282,8 +442,54 @@ function updateNavCounts() {
   }
 }
 
+function skeletonRows(count = 5) {
+  return Array.from({ length: count }, (_, index) => `<div class="skeleton-row" style="--row-delay:${index * 55}ms">
+    <span class="skeleton-block skeleton-dot"></span>
+    <span class="skeleton-block skeleton-line skeleton-line-lg"></span>
+    <span class="skeleton-block skeleton-line skeleton-line-sm"></span>
+    <span class="skeleton-block skeleton-pill"></span>
+  </div>`).join("");
+}
+
+function skeletonView() {
+  const stats = Array.from({ length: 4 }, (_, index) => `<div class="stat-card skeleton-card" style="--row-delay:${index * 60}ms">
+    <span class="skeleton-block skeleton-line skeleton-line-xs"></span>
+    <span class="skeleton-block skeleton-line skeleton-line-value"></span>
+    <span class="skeleton-block skeleton-line skeleton-line-sm"></span>
+  </div>`).join("");
+  return `<div class="skeleton-view" role="status" aria-live="polite" aria-label="Loading admin view">
+    <div class="page-head skeleton-head">
+      <div class="skeleton-stack">
+        <span class="skeleton-block skeleton-line skeleton-line-title"></span>
+        <span class="skeleton-block skeleton-line skeleton-line-sub"></span>
+      </div>
+      <div class="skeleton-actions"><span class="skeleton-block skeleton-pill"></span><span class="skeleton-block skeleton-pill skeleton-pill-wide"></span></div>
+    </div>
+    <div class="stats-grid">${stats}</div>
+    <div class="panel skeleton-panel">
+      <div class="skeleton-panel-head"><span class="skeleton-block skeleton-line skeleton-line-sm"></span><span class="skeleton-block skeleton-line skeleton-line-xs"></span></div>
+      <div class="skeleton-table">${skeletonRows()}</div>
+    </div>
+    <span class="sr-only">Loading…</span>
+  </div>`;
+}
+
 function loading() {
-  return `<div class="panel"><div class="panel-body"><div class="is-loading"></div> <span class="muted" style="margin-left:8px">Loading…</span></div></div>`;
+  return `<div class="modal-skeleton" role="status" aria-live="polite">
+    <span class="skeleton-block skeleton-line skeleton-line-title"></span>
+    <span class="skeleton-block skeleton-line skeleton-line-lg"></span>
+    <span class="skeleton-block skeleton-line skeleton-line-lg"></span>
+    <span class="skeleton-block skeleton-line skeleton-line-sm"></span>
+    <span class="sr-only">Loading…</span>
+  </div>`;
+}
+
+function playViewEnter() {
+  const view = $("#admin-view");
+  if (!view || reduceMotion()) return;
+  view.classList.remove("view-enter");
+  void view.offsetWidth;
+  view.classList.add("view-enter");
 }
 
 function errorPanel(error) {
@@ -332,7 +538,11 @@ async function route(force = false) {
   setNav(next === "monitor-detail" ? "monitors" : next);
   const view = $("#admin-view");
   view.dataset.loaded = "0";
-  view.innerHTML = loading();
+  view.setAttribute("aria-busy", "true");
+  view.innerHTML = skeletonView();
+  resetOverscroll();
+  if (next !== "monitors") clearMonitorSelection();
+  progressStart("route");
   document.body.classList.remove("sidebar-open");
   if (next !== previousView || detailId !== previousDetail) {
     window.scrollTo({ top: 0, left: 0 });
@@ -345,6 +555,13 @@ async function route(force = false) {
     updateNavCounts();
   } catch (error) {
     if (token === state.routeSeq) view.innerHTML = errorPanel(error);
+  } finally {
+    progressEnd();
+    if (token === state.routeSeq) {
+      view.setAttribute("aria-busy", "false");
+      playViewEnter();
+      updateScrollTop();
+    }
   }
 }
 
@@ -474,6 +691,10 @@ async function loadMonitors() {
   state.monitors = data.monitors;
   state.groups = data.groups;
   state.notifications = data.notifications;
+  const valid = new Set(state.monitors.map((monitor) => String(monitor.id)));
+  Array.from(state.selectedMonitors).forEach((id) => {
+    if (!valid.has(id)) state.selectedMonitors.delete(id);
+  });
   const view = $("#admin-view");
   view.innerHTML = renderMonitors();
   bindMonitors();
@@ -496,7 +717,7 @@ function renderMonitors() {
     </div>
     <div class="panel"><div class="table-wrap">
       <table class="table" id="monitors-table">
-        <thead><tr><th>Monitor</th><th>Type</th><th>Group</th><th>Status</th><th>Response</th><th>Interval</th><th>Last check</th><th></th></tr></thead>
+        <thead><tr><th class="select-col"><input class="row-select row-select-all" type="checkbox" id="monitor-select-all" aria-label="Select all visible monitors"></th><th>Monitor</th><th>Type</th><th class="col-group">Group</th><th>Status</th><th>Response</th><th class="col-interval">Interval</th><th class="col-checked">Last check</th><th></th></tr></thead>
         <tbody></tbody>
       </table>
     </div></div>`;
@@ -505,19 +726,21 @@ function renderMonitors() {
 function monitorRows() {
   return state.monitors.map((monitor) => {
     const status = monitorStatus(monitor);
-    return `<tr data-monitor-row="${monitor.id}" data-type="${esc(monitor.type)}" data-search="${esc((monitor.name + " " + monitorTarget(monitor) + " " + (monitor.group_name || "")).toLowerCase())}" tabindex="0" role="link" aria-label="Open ${esc(monitor.name)} details">
+    const selected = state.selectedMonitors.has(String(monitor.id));
+    return `<tr data-monitor-row="${monitor.id}" data-type="${esc(monitor.type)}" data-search="${esc((monitor.name + " " + monitorTarget(monitor) + " " + (monitor.group_name || "")).toLowerCase())}" tabindex="0" role="link" aria-label="Open ${esc(monitor.name)} details"${selected ? ' class="is-selected"' : ""}>
+      <td class="select-col"><input class="row-select" type="checkbox" data-select-monitor="${monitor.id}" aria-label="Select ${esc(monitor.name)}"${selected ? " checked" : ""}></td>
       <td><div class="cell-main">${esc(monitor.name)}</div><div class="cell-sub">${esc(monitorTarget(monitor))}</div></td>
       <td><span class="badge">${esc(TYPE_LABELS[monitor.type] || monitor.type)}</span></td>
-      <td class="muted">${esc(monitor.group_name || "Ungrouped")}</td>
+      <td class="muted col-group">${esc(monitor.group_name || "Ungrouped")}</td>
       <td><span class="status-cell"><span class="status-dot status-${statusClass(status)}"></span>${esc(STATUS_LABELS[status] || status)}</span></td>
       <td class="table-num">${esc(fmtMs(monitor.last_response_ms))}</td>
-      <td class="table-num muted">${esc(fmtDuration(monitor.interval_seconds))}</td>
-      <td class="table-num muted">${esc(fmtAgo(monitor.last_checked_at))}</td>
+      <td class="table-num muted col-interval">${esc(fmtDuration(monitor.interval_seconds))}</td>
+      <td class="table-num muted col-checked">${esc(fmtAgo(monitor.last_checked_at))}</td>
       <td><div class="cell-actions">
         ${monitor.active && monitor.type !== "manual" && monitor.type !== "push" ? `<button class="btn btn-ghost btn-sm" type="button" title="Check now" data-check="${monitor.id}">${icon("refresh")}</button>` : ""}
         <button class="btn btn-ghost btn-sm" type="button" title="${monitor.active ? "Pause" : "Resume"}" data-toggle="${monitor.id}">${monitor.active ? icon("pause") : icon("play")}</button>
         <button class="btn btn-ghost btn-sm" type="button" title="Edit" data-edit="${monitor.id}">${icon("edit")}</button>
-        <button class="btn btn-ghost btn-sm" type="button" title="Delete" data-delete="${monitor.id}">${icon("trash")}</button>
+        <button class="btn btn-ghost btn-sm" type="button" title="Hold to delete" data-delete="${monitor.id}">${icon("trash")}</button>
       </div></td>
     </tr>`;
   }).join("");
@@ -525,19 +748,35 @@ function monitorRows() {
 
 function bindMonitors() {
   const tbody = $("#monitors-table tbody");
-  tbody.innerHTML = monitorRows() || `<tr class="empty-row"><td colspan="8">No monitors yet. Add your first check.</td></tr>`;
+  tbody.innerHTML = monitorRows() || `<tr class="empty-row"><td colspan="9">No monitors yet. Add your first check.</td></tr>`;
   const openRow = (row) => {
     if (row) window.location.hash = `#/monitors/${row.dataset.monitorRow}`;
   };
   tbody.addEventListener("click", (event) => {
-    if (event.target.closest("button")) return;
+    if (event.target.closest("button, input, label, a, select, .select-col")) return;
     openRow(event.target.closest("[data-monitor-row]"));
   });
   tbody.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" && event.key !== " ") return;
-    if (event.target.closest("button")) return;
+    if (event.target.closest("button, input, label, a, select")) return;
     event.preventDefault();
     openRow(event.target.closest("[data-monitor-row]"));
+  });
+  tbody.addEventListener("change", (event) => {
+    const box = event.target.closest("[data-select-monitor]");
+    if (!box) return;
+    if (box.checked) state.selectedMonitors.add(String(box.dataset.selectMonitor));
+    else state.selectedMonitors.delete(String(box.dataset.selectMonitor));
+    syncMonitorSelection();
+  });
+  $("#monitor-select-all")?.addEventListener("change", (event) => {
+    const visible = $$("[data-monitor-row]").filter((row) => !row.hidden);
+    visible.forEach((row) => {
+      const id = String(row.dataset.monitorRow);
+      if (event.target.checked) state.selectedMonitors.add(id);
+      else state.selectedMonitors.delete(id);
+    });
+    syncMonitorSelection();
   });
   const search = $("#monitor-search");
   const filter = $("#monitor-type-filter");
@@ -551,9 +790,11 @@ function bindMonitors() {
       if (show) visible += 1;
     });
     $("#monitor-visible-count").textContent = `${visible} monitor${visible === 1 ? "" : "s"}`;
+    syncMonitorSelection();
   };
   search?.addEventListener("input", applyFilter);
   filter?.addEventListener("change", applyFilter);
+  syncMonitorSelection();
   $$("[data-new-monitor]").forEach((button) => button.addEventListener("click", () => openMonitorForm(null)));
   $$("[data-refresh]").forEach((button) => button.addEventListener("click", refreshView));
   $$("[data-edit]").forEach((button) => button.addEventListener("click", () => {
@@ -595,6 +836,114 @@ function bindMonitors() {
       toast(error.message, "error");
     }
   }));
+}
+
+/* ---------------------------------------------------- monitor selection + bulk */
+function syncMonitorSelection() {
+  const toolbar = $("#selection-toolbar");
+  const table = $("#monitors-table");
+  if (!toolbar) return;
+  if (!table || state.view !== "monitors") {
+    toolbar.hidden = true;
+    document.body.classList.remove("has-selection-toolbar");
+    return;
+  }
+  const rows = $$("[data-monitor-row]", table);
+  rows.forEach((row) => {
+    const selected = state.selectedMonitors.has(String(row.dataset.monitorRow));
+    row.classList.toggle("is-selected", selected);
+    const box = $("[data-select-monitor]", row);
+    if (box) box.checked = selected;
+  });
+  const visibleRows = rows.filter((row) => !row.hidden);
+  const visibleSelected = visibleRows.filter((row) => state.selectedMonitors.has(String(row.dataset.monitorRow)));
+  const selectAll = $("#monitor-select-all");
+  if (selectAll) {
+    selectAll.checked = visibleRows.length > 0 && visibleSelected.length === visibleRows.length;
+    selectAll.indeterminate = visibleSelected.length > 0 && visibleSelected.length < visibleRows.length;
+    selectAll.disabled = visibleRows.length === 0;
+    selectAll.setAttribute("aria-label", selectAll.checked ? "Clear all visible monitors" : "Select all visible monitors");
+  }
+  const selectedMonitors = state.monitors.filter((monitor) => state.selectedMonitors.has(String(monitor.id)));
+  const count = selectedMonitors.length;
+  toolbar.hidden = count === 0;
+  document.body.classList.toggle("has-selection-toolbar", count > 0);
+  if (!count) return;
+  $("#selection-count").textContent = `${count} monitor${count === 1 ? "" : "s"} selected`;
+  const preview = $("#selection-preview");
+  if (preview) {
+    const shown = selectedMonitors.slice(0, 4);
+    preview.innerHTML = shown.map((monitor) => {
+      const initial = (monitor.name || "?").trim().charAt(0).toUpperCase() || "?";
+      return `<span class="selection-chip" title="${esc(monitor.name)}" style="--chip-index:${shown.indexOf(monitor)}">${esc(initial)}</span>`;
+    }).join("") + (count > shown.length ? `<span class="selection-chip selection-chip-more" style="--chip-index:${shown.length}">+${count - shown.length}</span>` : "");
+  }
+}
+
+function clearMonitorSelection() {
+  state.selectedMonitors.clear();
+  const toolbar = $("#selection-toolbar");
+  if (toolbar) toolbar.hidden = true;
+  document.body.classList.remove("has-selection-toolbar");
+  $$("[data-select-monitor]").forEach((box) => { box.checked = false; });
+  $$("[data-monitor-row].is-selected").forEach((row) => row.classList.remove("is-selected"));
+  const selectAll = $("#monitor-select-all");
+  if (selectAll) {
+    selectAll.checked = false;
+    selectAll.indeterminate = false;
+  }
+}
+
+function selectAllVisibleMonitors() {
+  $$("[data-monitor-row]").forEach((row) => {
+    if (!row.hidden) state.selectedMonitors.add(String(row.dataset.monitorRow));
+  });
+  syncMonitorSelection();
+}
+
+async function runBulkMonitorAction(action) {
+  const toolbar = $("#selection-toolbar");
+  if (!toolbar || state.view !== "monitors") return;
+  if (action === "select") {
+    selectAllVisibleMonitors();
+    return;
+  }
+  const ids = Array.from(state.selectedMonitors);
+  if (!ids.length) return;
+  const controls = $$("[data-bulk]", toolbar);
+  controls.forEach((button) => { button.disabled = true; });
+  toolbar.setAttribute("aria-busy", "true");
+  try {
+    if (action === "delete") {
+      const label = ids.length === 1 ? "1 monitor" : `${ids.length} monitors`;
+      if (!(await confirmAction(`Delete ${label}?`, `${label} and all of their check history will be removed.`))) return;
+      const results = await Promise.allSettled(ids.map((id) => api(`/api/admin/monitors/${id}`, { method: "DELETE" })));
+      const okCount = results.filter((result) => result.status === "fulfilled").length;
+      if (okCount) toast(okCount === 1 ? "Monitor deleted." : `${okCount} monitors deleted.`);
+      if (okCount < ids.length) toast(`${ids.length - okCount} monitor${ids.length - okCount === 1 ? "" : "s"} could not be deleted.`, "error");
+    } else {
+      const verb = action === "pause" ? "pause" : "resume";
+      const targets = ids
+        .map((id) => state.monitors.find((monitor) => String(monitor.id) === id))
+        .filter((monitor) => monitor && (action === "pause" ? monitor.active : !monitor.active));
+      if (!targets.length) {
+        toast(`All selected monitors are already ${action === "pause" ? "paused" : "running"}.`);
+        return;
+      }
+      const results = await Promise.allSettled(targets.map((monitor) => api(`/api/admin/monitors/${monitor.id}/${verb}`, { method: "POST" })));
+      const okCount = results.filter((result) => result.status === "fulfilled").length;
+      const doneVerb = action === "pause" ? "paused" : "resumed";
+      if (okCount) toast(okCount === 1 ? `Monitor ${doneVerb}.` : `${okCount} monitors ${doneVerb}.`);
+      if (okCount < targets.length) toast(`${targets.length - okCount} monitor${targets.length - okCount === 1 ? "" : "s"} could not be ${doneVerb}.`, "error");
+    }
+    clearMonitorSelection();
+    await loadMonitors();
+  } catch (error) {
+    toast(error.message, "error");
+  } finally {
+    controls.forEach((button) => { button.disabled = false; });
+    toolbar.removeAttribute("aria-busy");
+  }
 }
 
 function groupOptions(selected) {
@@ -1171,7 +1520,7 @@ function renderMonitorDetail(data) {
             <button type="button" role="menuitem" data-clear-data="events">Events</button>
             <button type="button" role="menuitem" data-clear-data="checks">Heartbeats</button>
             <div class="detail-data-separator" role="separator"></div>
-            <button type="button" role="menuitem" class="danger" data-detail-delete>Delete monitor</button>
+            <button type="button" role="menuitem" class="danger" title="Hold to delete" data-detail-delete>Delete monitor</button>
           </div>
         </div>
       </div>
@@ -1459,7 +1808,7 @@ function renderIncidents(incidents) {
     </div>
     <div class="admin-list-actions">
       <button class="btn btn-ghost btn-sm" type="button" data-incident-open="${incident.id}">Open</button>
-      <button class="btn btn-ghost btn-sm" type="button" data-incident-delete="${incident.id}" title="Delete">${icon("trash")}</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-incident-delete="${incident.id}" title="Hold to delete">${icon("trash")}</button>
     </div>
   </div>`).join("");
   return `<div class="page-head"><div><h1>Incidents</h1><p>${esc(TITLES.incidents[1])}</p></div><div class="page-actions"><button class="btn btn-ghost btn-sm" type="button" data-refresh>${icon("refresh")} Refresh</button><button class="btn btn-primary btn-sm" type="button" data-new-incident>${icon("plus")} New incident</button></div></div>
@@ -1645,7 +1994,7 @@ function renderAnnouncements(announcements) {
     </div>
     <div class="admin-list-actions">
       <button class="btn btn-ghost btn-sm" type="button" data-announcement-edit="${announcement.id}">${icon("edit")} Edit</button>
-      <button class="btn btn-ghost btn-sm" type="button" data-announcement-delete="${announcement.id}" title="Delete">${icon("trash")}</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-announcement-delete="${announcement.id}" title="Hold to delete">${icon("trash")}</button>
     </div>
   </div>`).join("");
   return `<div class="page-head"><div><h1>Announcements</h1><p>${esc(TITLES.announcements[1])}</p></div><div class="page-actions"><button class="btn btn-primary btn-sm" type="button" data-new-announcement>${icon("plus")} New announcement</button></div></div>
@@ -1738,7 +2087,7 @@ function renderMaintenance(items) {
     </div>
     <div class="admin-list-actions">
       <button class="btn btn-ghost btn-sm" type="button" data-maintenance-open="${item.id}">Open</button>
-      <button class="btn btn-ghost btn-sm" type="button" data-maintenance-delete="${item.id}" title="Delete">${icon("trash")}</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-maintenance-delete="${item.id}" title="Hold to delete">${icon("trash")}</button>
     </div>
   </div>`).join("");
   return `<div class="page-head"><div><h1>Maintenance</h1><p>${esc(TITLES.maintenance[1])}</p></div><div class="page-actions"><button class="btn btn-ghost btn-sm" type="button" data-refresh>${icon("refresh")} Refresh</button><button class="btn btn-primary btn-sm" type="button" data-new-maintenance>${icon("plus")} Schedule window</button></div></div>
@@ -1773,6 +2122,7 @@ async function openMaintenanceForm(item = null) {
         <div class="field span-2"><label for="maintenance-summary">Summary</label><textarea class="textarea" id="maintenance-summary" name="summary" placeholder="What is happening and why?">${esc(item?.summary || "")}</textarea></div>
         <div class="field"><label for="maintenance-start">Start</label><input class="input" id="maintenance-start" name="start_at" type="datetime-local" value="${toLocalInput(item?.start_at)}" required></div>
         <div class="field"><label for="maintenance-end">End</label><input class="input" id="maintenance-end" name="end_at" type="datetime-local" value="${toLocalInput(item?.end_at)}" required></div>
+        <label class="check-card span-2"><input type="checkbox" name="hide_monitors" ${item?.hide_monitors ? "checked" : ""}><span>Hide affected monitors from the public status page during this window<small>They automatically return to the status page after the window ends.</small></span></label>
         <div class="field span-2"><label>Affected services</label>
           <label class="check-card" style="margin-bottom:8px"><input type="checkbox" id="maintenance-all" name="affects_all" ${item?.affects_all ? "checked" : ""}><span>All services<small>Apply this window to every monitor.</small></span></label>
           <div class="check-grid" id="maintenance-monitors">${state.monitors.map((monitor) => `<label class="check-card"><input type="checkbox" name="monitor_ids" value="${monitor.id}" ${selected.has(monitor.id) ? "checked" : ""}><span>${esc(monitor.name)}<small>${esc(TYPE_LABELS[monitor.type] || monitor.type)}</small></span></label>`).join("")}</div>
@@ -1795,6 +2145,7 @@ async function openMaintenanceForm(item = null) {
             start_at: new Date(data.get("start_at")).toISOString(),
             end_at: new Date(data.get("end_at")).toISOString(),
             affects_all: data.has("affects_all"),
+            hide_monitors: data.has("hide_monitors"),
             monitor_ids: data.getAll("monitor_ids").map(Number),
           };
           if (item) await api(`/api/admin/maintenance/${item.id}`, { method: "PUT", body: payload });
@@ -1877,7 +2228,7 @@ function renderNotifications(notifications) {
     <div class="notification-actions">
       <button class="btn btn-ghost btn-sm" type="button" data-notification-test="${notification.id}">Test</button>
       <button class="btn btn-ghost btn-sm" type="button" data-notification-edit="${notification.id}">${icon("edit")}</button>
-      <button class="btn btn-ghost btn-sm" type="button" data-notification-delete="${notification.id}">${icon("trash")}</button>
+      <button class="btn btn-ghost btn-sm" type="button" data-notification-delete="${notification.id}" title="Hold to delete">${icon("trash")}</button>
     </div>
   </div>`).join("");
   return `<div class="page-head"><div><h1>Notifications</h1><p>${esc(TITLES.notifications[1])}</p></div><div class="page-actions"><button class="btn btn-ghost btn-sm" type="button" data-refresh>${icon("refresh")} Refresh</button><button class="btn btn-primary btn-sm" type="button" data-new-notification>${icon("plus")} Add integration</button></div></div>
@@ -2255,7 +2606,7 @@ function renderGroupsEditor() {
     </label>
     <div class="group-editor-actions">
       <button class="btn btn-ghost btn-sm" type="button" data-group-save="${group.id}">${icon("check")} Save</button>
-      <button class="icon-button" type="button" data-group-delete="${group.id}" aria-label="Delete group" title="Delete group">${icon("trash")}</button>
+      <button class="icon-button" type="button" data-group-delete="${group.id}" aria-label="Hold to delete group" title="Hold to delete group">${icon("trash")}</button>
     </div>
   </div>`).join("") || `<p class="field-hint">No groups yet. Add a group to organise the page.</p>`;
   $$("[data-group-save]").forEach((button) => button.addEventListener("click", async () => {
@@ -2361,7 +2712,7 @@ function renderSettings(data) {
     </div></div>
 
     <div class="panel form-card" style="margin-top:14px"><div class="panel-head"><div><h2>Status page subscribers</h2><p>${subscribers.length} active subscriber${subscribers.length === 1 ? "" : "s"}.</p></div><a class="btn btn-ghost btn-sm" href="/api/admin/export" download>${icon("external")} Download backup</a></div><div class="panel-body flush">
-      ${subscribers.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Email</th><th>Subscribed</th><th></th></tr></thead><tbody>${subscribers.map((subscriber) => `<tr><td>${esc(subscriber.email)}</td><td class="muted">${esc(fmtDate(subscriber.created_at))}</td><td><div class="cell-actions"><button class="btn btn-ghost btn-sm" type="button" data-subscriber-delete="${subscriber.id}">${icon("trash")}</button></div></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-panel"><strong>No subscribers yet</strong>Visitors can subscribe from the public status page.</div>`}
+      ${subscribers.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Email</th><th>Subscribed</th><th></th></tr></thead><tbody>${subscribers.map((subscriber) => `<tr><td>${esc(subscriber.email)}</td><td class="muted">${esc(fmtDate(subscriber.created_at))}</td><td><div class="cell-actions"><button class="btn btn-ghost btn-sm" type="button" data-subscriber-delete="${subscriber.id}" title="Hold to delete">${icon("trash")}</button></div></td></tr>`).join("")}</tbody></table></div>` : `<div class="empty-panel"><strong>No subscribers yet</strong>Visitors can subscribe from the public status page.</div>`}
     </div></div>
 
     <div class="panel form-card" style="margin-top:14px"><div class="panel-head"><div><h2>About</h2><p>Pulse ${esc(boot.version || "1.0.0")} · Rust + SQLite</p></div></div><div class="panel-body"><p class="muted" style="font-size:12px">Pulse is a self-hosted uptime monitor. Data lives in <span class="inline-code">${esc(boot.data_dir || "data/pulse.db")}</span>. Back up the data directory to keep your history.</p></div></div>`;
@@ -2435,13 +2786,415 @@ async function loadReferenceData() {
   }
 }
 
-function setupShell() {
+/* ------------------------------------------------------- motion + interaction */
+function syncThemeButtons() {
+  const dark = document.documentElement.classList.contains("dark");
   $$(".js-theme-toggle").forEach((button) => {
-    button.addEventListener("click", () => {
-      const dark = document.documentElement.classList.toggle("dark");
-      try { localStorage.setItem("pulse-theme", dark ? "dark" : "light"); } catch (error) {}
+    button.setAttribute("aria-pressed", String(dark));
+    button.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
+    button.title = dark ? "Switch to light theme" : "Switch to dark theme";
+  });
+  const meta = $('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", dark ? "#000000" : "#fafafa");
+}
+
+function applyTheme(dark) {
+  document.documentElement.classList.toggle("dark", dark);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  try { localStorage.setItem("pulse-theme", dark ? "dark" : "light"); } catch (error) {}
+  syncThemeButtons();
+}
+
+function toggleTheme() {
+  const root = document.documentElement;
+  const dark = !root.classList.contains("dark");
+  if (!reduceMotion() && typeof document.startViewTransition === "function") {
+    try {
+      const transition = document.startViewTransition(() => applyTheme(dark));
+      transition.finished.catch(() => {
+        if (document.documentElement.classList.contains("dark") !== dark) applyTheme(dark);
+      });
+      return;
+    } catch (error) {
+      // Fall through to the CSS crossfade.
+    }
+  }
+  root.classList.add("theme-crossfade");
+  applyTheme(dark);
+  setTimeout(() => root.classList.remove("theme-crossfade"), 420);
+}
+
+function setupInputFeedback() {
+  const clearInvalid = (event) => {
+    const field = event.target;
+    if (!field?.matches?.(".input, .select, .textarea")) return;
+    field.classList.remove("field-invalid");
+    field.removeAttribute("aria-invalid");
+  };
+  document.addEventListener("invalid", (event) => {
+    const field = event.target;
+    if (!field?.matches?.(".input, .select, .textarea")) return;
+    field.setAttribute("aria-invalid", "true");
+    field.classList.remove("field-invalid");
+    void field.offsetWidth;
+    field.classList.add("field-invalid");
+  }, true);
+  document.addEventListener("input", clearInvalid, true);
+  document.addEventListener("change", clearInvalid, true);
+  let frame = 0;
+  const observer = new MutationObserver(() => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      $$(".form-error:not([hidden])").forEach((box) => {
+        if (!box.textContent.trim() || box.classList.contains("shake")) return;
+        box.classList.remove("shake");
+        void box.offsetWidth;
+        box.classList.add("shake");
+        setTimeout(() => box.classList.remove("shake"), 620);
+      });
     });
   });
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["hidden"] });
+}
+
+let holdState = null;
+
+function cancelHoldVisual(button) {
+  if (!button) return;
+  button.classList.remove("hold-active", "hold-ready");
+  button.style.setProperty("--hold-progress", "0");
+}
+
+function finishHold(passed) {
+  const state = holdState;
+  if (!state) return;
+  holdState = null;
+  cancelAnimationFrame(state.raf);
+  const button = state.button;
+  if (passed) {
+    button.dataset.holdPass = "1";
+    button.classList.add("hold-ready");
+    button.style.setProperty("--hold-progress", "1");
+    setTimeout(() => {
+      delete button.dataset.holdPass;
+      button.classList.remove("hold-ready", "hold-active");
+      button.style.setProperty("--hold-progress", "0");
+    }, 520);
+  } else {
+    cancelHoldVisual(button);
+  }
+}
+
+function setupHoldToConfirm() {
+  document.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    const button = event.target.closest(HOLD_SELECTOR);
+    if (!button || button.disabled) return;
+    if (holdState) finishHold(false);
+    const started = performance.now();
+    const state = {
+      button,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      started,
+      raf: 0,
+    };
+    button.classList.remove("hold-ready");
+    button.classList.add("hold-active");
+    button.style.setProperty("--hold-progress", "0");
+    const tick = () => {
+      if (holdState !== state) return;
+      const progress = Math.min(1, (performance.now() - started) / HOLD_MS);
+      button.style.setProperty("--hold-progress", progress.toFixed(3));
+      if (progress >= 1) {
+        button.classList.add("hold-ready");
+        return;
+      }
+      state.raf = requestAnimationFrame(tick);
+    };
+    state.raf = requestAnimationFrame(tick);
+    holdState = state;
+  }, true);
+
+  document.addEventListener("pointermove", (event) => {
+    if (!holdState) return;
+    const limit = event.pointerType === "touch" ? 22 : 14;
+    if (Math.hypot(event.clientX - holdState.startX, event.clientY - holdState.startY) > limit) finishHold(false);
+  }, true);
+
+  window.addEventListener("blur", () => finishHold(false));
+
+  document.addEventListener("pointerup", (event) => {
+    if (!holdState || event.pointerId !== holdState.pointerId) return;
+    finishHold(performance.now() - holdState.started >= HOLD_MS);
+  }, true);
+
+  document.addEventListener("pointercancel", () => finishHold(false), true);
+
+  document.addEventListener("contextmenu", (event) => {
+    if (holdState) event.preventDefault();
+  }, true);
+
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest(HOLD_SELECTOR);
+    if (!button) return;
+    if (event.detail === 0) return;
+    if (button.dataset.holdPass === "1") {
+      delete button.dataset.holdPass;
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    button.classList.remove("hold-nudge");
+    void button.offsetWidth;
+    button.classList.add("hold-nudge");
+    setTimeout(() => button.classList.remove("hold-nudge"), 480);
+  }, true);
+}
+
+let swipeState = null;
+
+function swipeRail(card) {
+  const rail = $(".admin-list-actions, .notification-actions", card);
+  return Math.min(Math.max((rail?.scrollWidth || 96) + 22, 92), 196);
+}
+
+function closeSwipe(card) {
+  if (!card) return;
+  card.classList.remove("swipe-open");
+  card.style.setProperty("--swipe", "0px");
+  clearTimeout(card._swipeTimer);
+  card._swipeTimer = window.setTimeout(() => {
+    if (card.classList.contains("swipe-open")) return;
+    card.classList.remove("swipe-card", "swipe-tracking");
+    card.style.removeProperty("--swipe");
+  }, 240);
+}
+
+function closeAllSwipes(except) {
+  $$(".swipe-open, .swipe-card").forEach((card) => {
+    if (card !== except) closeSwipe(card);
+  });
+}
+
+function setupSwipeActions() {
+  if (window.matchMedia("(hover: none) and (pointer: coarse)").matches) document.body.classList.add("touch-ui");
+  document.addEventListener("touchstart", (event) => {
+    if (event.touches.length !== 1) return;
+    const target = event.target;
+    const card = target.closest(".admin-list-item, .notification-card");
+    if (!card) {
+      closeAllSwipes();
+      return;
+    }
+    if (target.closest("button, a, input, select, textarea, label")) return;
+    closeAllSwipes(card);
+    const railWidth = swipeRail(card);
+    swipeState = {
+      card,
+      startX: event.touches[0].clientX,
+      startY: event.touches[0].clientY,
+      tracked: false,
+      railWidth,
+      startReveal: card.classList.contains("swipe-open") ? railWidth : 0,
+      reveal: card.classList.contains("swipe-open") ? railWidth : 0,
+    };
+  }, { passive: true });
+
+  document.addEventListener("touchmove", (event) => {
+    if (!swipeState) return;
+    const touch = event.touches[0];
+    if (!touch) return;
+    const dx = touch.clientX - swipeState.startX;
+    const dy = touch.clientY - swipeState.startY;
+    if (!swipeState.tracked) {
+      if (Math.abs(dx) < 10) return;
+      if (Math.abs(dy) > Math.abs(dx)) {
+        swipeState = null;
+        return;
+      }
+      swipeState.tracked = true;
+      swipeState.card.classList.add("swipe-card", "swipe-tracking");
+    }
+    if (!event.cancelable) return;
+    event.preventDefault();
+    const reveal = Math.max(0, Math.min(swipeState.railWidth, swipeState.startReveal - dx));
+    swipeState.reveal = reveal;
+    swipeState.card.style.setProperty("--swipe", `${reveal}px`);
+  }, { passive: false });
+
+  document.addEventListener("touchend", () => {
+    if (!swipeState) return;
+    const state = swipeState;
+    swipeState = null;
+    if (!state.tracked) return;
+    state.card.classList.remove("swipe-tracking");
+    if (state.reveal > state.railWidth * 0.4) {
+      state.card.classList.add("swipe-open");
+      state.card.style.setProperty("--swipe", `${state.railWidth}px`);
+    } else {
+      closeSwipe(state.card);
+    }
+  }, { passive: true });
+
+  document.addEventListener("touchcancel", () => {
+    if (swipeState?.tracked) closeSwipe(swipeState.card);
+    swipeState = null;
+  }, { passive: true });
+
+  document.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse") {
+      $$(".swipe-open").forEach((card) => {
+        if (!card.contains(event.target)) closeSwipe(card);
+      });
+    }
+    const open = event.target.closest(".swipe-open");
+    if (open && !event.target.closest(".admin-list-actions, .notification-actions")) closeSwipe(open);
+  }, true);
+
+  document.addEventListener("click", (event) => {
+    if (event.target.closest(".swipe-open .admin-list-actions, .swipe-open .notification-actions")) closeAllSwipes();
+  });
+
+  window.addEventListener("wheel", () => closeAllSwipes(), { passive: true });
+}
+
+const overscroll = { value: 0, target: 0, raf: 0, timer: 0 };
+
+function resetOverscroll() {
+  const view = $("#admin-view");
+  overscroll.value = 0;
+  overscroll.target = 0;
+  clearTimeout(overscroll.timer);
+  if (overscroll.raf) cancelAnimationFrame(overscroll.raf);
+  overscroll.raf = 0;
+  if (view) {
+    view.style.removeProperty("--overscroll");
+    view.classList.remove("is-overscroll");
+  }
+}
+
+function setupOverscroll() {
+  const view = $("#admin-view");
+  if (!view) return;
+  const doc = document.scrollingElement || document.documentElement;
+  let touchStart = null;
+
+  const canAnimate = () => !reduceMotion() && !$("dialog[open]");
+
+  const paint = () => {
+    overscroll.raf = 0;
+    overscroll.value += (overscroll.target - overscroll.value) * 0.38;
+    if (Math.abs(overscroll.target - overscroll.value) < 0.25) overscroll.value = overscroll.target;
+    const moving = Math.abs(overscroll.value) > 0.15;
+    if (moving) {
+      view.style.setProperty("--overscroll", `${overscroll.value.toFixed(2)}px`);
+      view.classList.add("is-overscroll");
+    } else {
+      view.style.removeProperty("--overscroll");
+      view.classList.remove("is-overscroll");
+    }
+    if (overscroll.value !== overscroll.target || moving) overscroll.raf = requestAnimationFrame(paint);
+  };
+
+  const setTarget = (value) => {
+    overscroll.target = Math.max(-24, Math.min(24, value));
+    if (!overscroll.raf) overscroll.raf = requestAnimationFrame(paint);
+  };
+
+  const release = () => {
+    overscroll.target = 0;
+    if (!overscroll.raf) overscroll.raf = requestAnimationFrame(paint);
+  };
+
+  window.addEventListener("wheel", (event) => {
+    if (!canAnimate()) return;
+    const atTop = doc.scrollTop <= 0;
+    const atBottom = doc.scrollTop + window.innerHeight >= doc.scrollHeight - 2;
+    if ((atTop && event.deltaY < 0) || (atBottom && event.deltaY > 0)) {
+      const push = Math.max(-9, Math.min(9, event.deltaY * 0.14));
+      setTarget(overscroll.target - push);
+      clearTimeout(overscroll.timer);
+      overscroll.timer = window.setTimeout(release, 140);
+    } else if (overscroll.target !== 0) {
+      release();
+    }
+  }, { passive: true });
+
+  document.addEventListener("touchstart", (event) => {
+    if (!canAnimate() || event.touches.length !== 1) return;
+    touchStart = {
+      y: event.touches[0].clientY,
+      atTop: doc.scrollTop <= 0,
+      atBottom: doc.scrollTop + window.innerHeight >= doc.scrollHeight - 2,
+    };
+  }, { passive: true });
+
+  document.addEventListener("touchmove", (event) => {
+    if (!touchStart || !canAnimate()) return;
+    const touch = event.touches[0];
+    if (!touch) return;
+    const dy = touch.clientY - touchStart.y;
+    const atTop = doc.scrollTop <= 0;
+    const atBottom = doc.scrollTop + window.innerHeight >= doc.scrollHeight - 2;
+    if ((touchStart.atTop && atTop && dy > 0) || (touchStart.atBottom && atBottom && dy < 0)) {
+      setTarget(dy * 0.34);
+    } else if (overscroll.target !== 0) {
+      release();
+    }
+  }, { passive: true });
+
+  document.addEventListener("touchend", () => {
+    touchStart = null;
+    release();
+  }, { passive: true });
+  document.addEventListener("touchcancel", () => {
+    touchStart = null;
+    release();
+  }, { passive: true });
+  window.addEventListener("scroll", () => {
+    if (overscroll.target !== 0) release();
+  }, { passive: true });
+}
+
+function updateScrollTop() {
+  const button = $("#scroll-top");
+  if (!button) return;
+  const doc = document.scrollingElement || document.documentElement;
+  const isLong = doc.scrollHeight > window.innerHeight + 520;
+  button.hidden = !(isLong && (window.scrollY || doc.scrollTop) > 560);
+}
+
+function setupScrollTop() {
+  let frame = 0;
+  const schedule = () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      updateScrollTop();
+    });
+  };
+  window.addEventListener("scroll", schedule, { passive: true });
+  window.addEventListener("resize", schedule, { passive: true });
+  $("#scroll-top")?.addEventListener("click", () => {
+    window.scrollTo({ top: 0, behavior: reduceMotion() ? "auto" : "smooth" });
+  });
+  if ("ResizeObserver" in window) new ResizeObserver(schedule).observe($("#admin-view"));
+}
+
+function setupSelectionToolbar() {
+  $$("[data-bulk]").forEach((button) => {
+    button.addEventListener("click", () => runBulkMonitorAction(button.dataset.bulk));
+  });
+  $("[data-bulk-clear]")?.addEventListener("click", clearMonitorSelection);
+}
+
+
+function setupShell() {
+  $$(".js-theme-toggle").forEach((button) => button.addEventListener("click", toggleTheme));
+  syncThemeButtons();
   $$("dialog").forEach((dialog) => {
     dialog.addEventListener("click", (event) => {
       if (event.target === dialog) closeModal();
@@ -2486,6 +3239,8 @@ function setupShell() {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && $("#admin-dialog").open) closeModal();
     if (event.key === "Escape") {
+      if (holdState) finishHold(false);
+      closeAllSwipes();
       $$(".detail-data-dropdown").forEach((menu) => {
         menu.hidden = true;
         const wrap = menu.closest(".detail-data-menu");
@@ -2495,6 +3250,12 @@ function setupShell() {
       });
     }
   });
+  setupInputFeedback();
+  setupHoldToConfirm();
+  setupSwipeActions();
+  setupOverscroll();
+  setupScrollTop();
+  setupSelectionToolbar();
 }
 
 setupShell();

@@ -108,9 +108,35 @@
                   </span>
                 </span>
               </button>
+              {% if status_page.show_uptime_bars %}
+              <div class="group-availability">
+                <div class="group-availability-head">
+                  <span class="group-uptime status-{{ group.status }}"><strong data-group-uptime="{% if group.id %}{{ group.id }}{% else %}other{% endif %}">{{ group.uptime_90d|uptime }}</strong> availability</span>
+                  <button class="badge-trigger group-badge-trigger" type="button" data-badge-group="{% if group.id %}{{ group.id }}{% else %}other{% endif %}" data-group-name="{{ group.name }}" title="Embed badges for {{ group.name }}" aria-label="Embed badges for {{ group.name }}">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/></svg>
+                  </button>
+                </div>
+                <span class="bars group-bars" role="img" aria-label="90-day group availability {{ group.uptime_90d|uptime }}">
+                  {% for bar in group.history %}
+                  <span class="bar group-bar {% if bar.percentage is none %}bar-empty{% elif bar.percentage >= 99.9 %}bar-ok{% elif bar.percentage >= 99 %}bar-good{% elif bar.percentage >= 95 %}bar-degraded{% elif bar.percentage >= 90 %}bar-partial{% else %}bar-down{% endif %}"
+                        data-date="{{ bar.date }}"
+                        data-day-uptime="{% if bar.percentage is not none %}{{ bar.percentage }}{% endif %}"
+                        data-count="{{ bar.count }}"
+                        data-up-count="{{ bar.up_count }}"
+                        data-down-count="{{ bar.down_count }}"
+                        data-degraded-count="{{ bar.degraded_count }}"
+                        data-maintenance-count="{{ bar.maintenance_count }}"
+                        data-group-name="{{ group.name }}"
+                        style="{{ bar.up_count|bar_style(bar.degraded_count, bar.down_count) }}"
+                        title="{{ bar.date }}{% if bar.percentage is not none %} — {{ bar.percentage|percent }} group availability{% else %} — no data{% endif %}"></span>
+                  {% endfor %}
+                </span>
+                <span class="bars-scale group-bars-scale"><span>90 days ago</span><span>Today</span></span>
+              </div>
+              {% endif %}
               <div class="group-body">
                 {% for monitor in group.monitors %}
-                <button class="monitor-row js-monitor" type="button" data-monitor-id="{{ monitor.id }}" aria-label="View details for {{ monitor.name }}">
+                <div class="monitor-row js-monitor" role="button" tabindex="0" data-monitor-id="{{ monitor.id }}" aria-label="View details for {{ monitor.name }}">
                   <span class="monitor-main">
                     <span class="monitor-name-line">
                       <span class="status-dot status-{{ monitor.status }}" data-status-dot></span>
@@ -127,7 +153,13 @@
                             data-date="{{ bar.date }}"
                             data-day-uptime="{% if bar.percentage is not none %}{{ bar.percentage }}{% endif %}"
                             data-count="{{ bar.count }}"
-                            data-day-response="{% if bar.avg_response_ms is not none %}{{ bar.avg_response_ms }}{% endif %}"
+                            data-up-count="{{ bar.up_count }}"
+                            data-down-count="{{ bar.down_count }}"
+                            data-degraded-count="{{ bar.degraded_count }}"
+                            data-maintenance-count="{{ bar.maintenance_count }}"
+                            data-monitor-name="{{ monitor.name }}"
+                            data-interval="{{ monitor.interval_seconds }}"
+                            style="{{ bar.up_count|bar_style(bar.degraded_count, bar.down_count) }}"
                             title="{{ bar.date }}{% if bar.percentage is not none %} — {{ bar.percentage|percent }} uptime{% else %} — no data{% endif %}"></span>
                       {% endfor %}
                     </span>
@@ -136,11 +168,11 @@
                   </span>
                   <span class="monitor-meta">
                     <span class="uptime-value" data-uptime>{{ monitor.uptime_90d|uptime }}</span>
-                    {% if status_page.show_response_time %}
-                    <span class="response-value" data-response>{{ monitor.response_ms|response }}</span>
-                    {% endif %}
+                    <button class="badge-trigger" type="button" data-badge-monitor="{{ monitor.id }}" data-monitor-name="{{ monitor.name }}" title="Embed badges for {{ monitor.name }}" aria-label="Embed badges for {{ monitor.name }}">
+                      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/></svg>
+                    </button>
                   </span>
-                </button>
+                </div>
                 {% endfor %}
               </div>
             </article>
@@ -158,24 +190,33 @@
       </section>
 
       {% if status_page.show_history %}
-      <section class="history-section" id="history">
+      <section class="history-section history-verlauf" id="history" aria-labelledby="history-title">
         <div class="section-head">
           <div>
-            <h2>Recent history</h2>
-            <p>Incidents and scheduled maintenance.</p>
+            <h2 id="history-title">History</h2>
+            <p>Incidents, maintenance and announcements in one timeline.</p>
           </div>
           <a class="section-link" href="/history">View full history
             <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
           </a>
         </div>
-        {% if recent_history %}
-        <div class="history-list">
-          {% set history_items = recent_history %}
-          {% include "partials/history_list.html" %}
+        {% include "partials/history_controls.html" %}
+        <div id="history-results">
+          {% if history_groups %}
+            {% for month, items in history_groups %}
+            <section class="month-group" data-month-group>
+              <h2 class="month-label">{{ month|month_label }}<span class="month-count">{{ items|length }}</span></h2>
+              <div class="history-list">
+                {% set history_items = items %}
+                {% include "partials/history_list.html" %}
+              </div>
+            </section>
+            {% endfor %}
+            <div class="history-empty" id="history-empty" data-empty-label="No incidents or maintenance windows recorded yet." hidden>No matching history entries.</div>
+          {% else %}
+            <div class="history-empty" id="history-empty" data-empty-label="No incidents or maintenance windows recorded yet.">No incidents or maintenance windows recorded yet.</div>
+          {% endif %}
         </div>
-        {% else %}
-        <div class="history-empty">No incidents or maintenance windows recorded yet.</div>
-        {% endif %}
       </section>
       {% endif %}
     </div>

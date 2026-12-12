@@ -64,6 +64,13 @@ pub fn humanize_duration(seconds: Option<i64>) -> String {
     }
 }
 
+pub fn duration_between(start: Option<&str>, end: Option<&str>) -> String {
+    match (start.and_then(parse_iso), end.and_then(parse_iso)) {
+        (Some(start), Some(end)) => humanize_duration(Some((end - start).num_seconds())),
+        _ => "—".to_string(),
+    }
+}
+
 pub fn humanize_ago(value: Option<&str>) -> String {
     let Some(dt) = value.and_then(parse_iso) else {
         return "Never".to_string();
@@ -107,6 +114,23 @@ pub fn percent(value: Option<f64>, digits: usize) -> String {
         Some(value) => format!("{value:.digits$}%"),
         None => "—".to_string(),
     }
+}
+
+pub fn bar_style(up: i64, degraded: i64, down: i64) -> String {
+    let up = up.max(0);
+    let degraded = degraded.max(0);
+    let down = down.max(0);
+    let total = up + degraded + down;
+    if total == 0 {
+        return String::new();
+    }
+    let down_end = down as f64 / total as f64 * 100.0;
+    let degraded_end = (down + degraded) as f64 / total as f64 * 100.0;
+    format!(
+        "background:linear-gradient(to top,var(--down) 0%,var(--down) {down_end:.3}%,\
+         var(--degraded) {down_end:.3}%,var(--degraded) {degraded_end:.3}%,\
+         var(--ok) {degraded_end:.3}%,var(--ok) 100%)"
+    )
 }
 
 pub fn response_label(value: Option<f64>) -> String {
@@ -328,6 +352,14 @@ mod tests {
         assert_eq!(humanize_duration(Some(159)), "2m 39s");
         assert_eq!(humanize_duration(Some(3 * 3600 + 7 * 60)), "3h 7m");
         assert_eq!(humanize_duration(Some(86400 * 2 + 3600)), "2d 1h");
+        assert_eq!(
+            duration_between(Some("2026-12-04T10:00:00Z"), Some("2026-12-04T12:30:00Z")),
+            "2h 30m"
+        );
+        assert_eq!(duration_between(None, Some("2026-12-04T12:30:00Z")), "—");
+        assert!(bar_style(0, 0, 0).is_empty());
+        assert!(bar_style(100, 0, 0).contains("var(--ok) 0.000%"));
+        assert!(bar_style(99, 1, 1).contains("var(--down)"));
     }
 
     #[test]

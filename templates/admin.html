@@ -113,6 +113,31 @@
   </div>
 </div>
 
+<div class="admin-progress" id="admin-progress" role="progressbar" aria-label="Loading" aria-hidden="true">
+  <span class="admin-progress-fill"></span>
+</div>
+
+<div class="selection-toolbar" id="selection-toolbar" role="toolbar" aria-label="Selected monitors" hidden>
+  <div class="selection-preview" id="selection-preview" aria-hidden="true"></div>
+  <div class="selection-info">
+    <strong id="selection-count" aria-live="polite" aria-atomic="true">0 selected</strong>
+    <span>Bulk actions</span>
+  </div>
+  <div class="selection-actions">
+    <button class="btn btn-ghost btn-sm" type="button" data-bulk="select" aria-label="Select all visible monitors">Select all</button>
+    <button class="btn btn-ghost btn-sm" type="button" data-bulk="pause">Pause</button>
+    <button class="btn btn-ghost btn-sm" type="button" data-bulk="resume">Resume</button>
+    <button class="btn btn-danger btn-sm" type="button" data-bulk="delete" title="Hold to delete">Delete</button>
+    <button class="icon-button selection-clear" type="button" data-bulk-clear aria-label="Clear selection" title="Clear selection">
+      <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+</div>
+
+<button class="scroll-top" id="scroll-top" type="button" aria-label="Scroll to top" title="Back to top" hidden>
+  <svg class="icon" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+</button>
+
 <dialog class="dialog modal" id="admin-dialog" aria-labelledby="admin-dialog-title">
   <div class="dialog-head">
     <div>

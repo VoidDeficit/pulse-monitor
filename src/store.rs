@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::anyhow;
@@ -76,6 +76,7 @@ struct MaintenanceRow {
     end_at: String,
     status: String,
     affects_all: bool,
+    hide_monitors: bool,
     created_at: String,
     updated_at: String,
 }
@@ -1392,28 +1393,32 @@ impl Store {
         .bind(&start)
         .fetch_all(&self.pool)
         .await?;
-        type DailyGroup = (i64, i64, f64, i64);
+        type DailyGroup = (i64, i64, i64, i64, f64, i64);
         let mut grouped: HashMap<i64, HashMap<String, DailyGroup>> = HashMap::new();
-        for (monitor_id, day, up, down, degraded, _maintenance, total, count) in rows {
+        for (monitor_id, day, up, down, degraded, maintenance, total, count) in rows {
             grouped
                 .entry(monitor_id)
                 .or_default()
-                .insert(day, (up + degraded, down, total, count));
+                .insert(day, (up, down, degraded, maintenance, total, count));
         }
         let mut result = HashMap::new();
         for (monitor_id, by_day) in grouped {
             let mut history = Vec::with_capacity(keys.len());
             for day in &keys {
-                if let Some((up, down, total, count)) = by_day.get(day) {
+                if let Some((up, down, degraded, maintenance, total, count)) = by_day.get(day) {
                     history.push(Bar {
                         date: day.clone(),
-                        percentage: percent_value(*up, *down),
+                        percentage: percent_value(*up + *degraded, *down),
                         avg_response_ms: if *count > 0 {
                             Some(((*total / *count as f64) * 10.0).round() / 10.0)
                         } else {
                             None
                         },
-                        count: up + down,
+                        count: up + down + degraded,
+                        up_count: *up,
+                        down_count: *down,
+                        degraded_count: *degraded,
+                        maintenance_count: *maintenance,
                     });
                 } else {
                     history.push(Bar {
@@ -1421,6 +1426,10 @@ impl Store {
                         percentage: None,
                         avg_response_ms: None,
                         count: 0,
+                        up_count: 0,
+                        down_count: 0,
+                        degraded_count: 0,
+                        maintenance_count: 0,
                     });
                 }
             }
@@ -1437,6 +1446,10 @@ impl Store {
                 percentage: None,
                 avg_response_ms: None,
                 count: 0,
+                up_count: 0,
+                down_count: 0,
+                degraded_count: 0,
+                maintenance_count: 0,
             })
             .collect()
     }
@@ -1466,33 +1479,38 @@ impl Store {
             .first()
             .cloned()
             .unwrap_or_else(|| "1970-01-01".to_string());
-        let rows: Vec<(String, i64, i64, i64, f64, i64)> = sqlx::query_as(
-            "SELECT day, up_count, down_count, degraded_count, response_total, response_count \
-             FROM daily_stats WHERE monitor_id = ? AND day >= ? ORDER BY day ASC",
+        let rows: Vec<(String, i64, i64, i64, i64, f64, i64)> = sqlx::query_as(
+            "SELECT day, up_count, down_count, degraded_count, maintenance_count, \
+             response_total, response_count FROM daily_stats \
+             WHERE monitor_id = ? AND day >= ? ORDER BY day ASC",
         )
         .bind(monitor_id)
         .bind(&start)
         .fetch_all(&self.pool)
         .await?;
-        let by_day: HashMap<String, (i64, i64, f64, i64)> = rows
+        let by_day: HashMap<String, (i64, i64, i64, i64, f64, i64)> = rows
             .into_iter()
-            .map(|(day, up, down, degraded, total, count)| {
-                (day, (up + degraded, down, total, count))
+            .map(|(day, up, down, degraded, maintenance, total, count)| {
+                (day, (up, down, degraded, maintenance, total, count))
             })
             .collect();
         Ok(keys
             .into_iter()
             .map(|day| {
-                if let Some((up, down, total, count)) = by_day.get(&day) {
+                if let Some((up, down, degraded, maintenance, total, count)) = by_day.get(&day) {
                     Bar {
                         date: day,
-                        percentage: percent_value(*up, *down),
+                        percentage: percent_value(*up + *degraded, *down),
                         avg_response_ms: if *count > 0 {
                             Some(((*total / *count as f64) * 10.0).round() / 10.0)
                         } else {
                             None
                         },
-                        count: up + down,
+                        count: up + down + degraded,
+                        up_count: *up,
+                        down_count: *down,
+                        degraded_count: *degraded,
+                        maintenance_count: *maintenance,
                     }
                 } else {
                     Bar {
@@ -1500,6 +1518,10 @@ impl Store {
                         percentage: None,
                         avg_response_ms: None,
                         count: 0,
+                        up_count: 0,
+                        down_count: 0,
+                        degraded_count: 0,
+                        maintenance_count: 0,
                     }
                 }
             })
@@ -1977,6 +1999,7 @@ impl Store {
             status: row.status,
             effective_status: effective_status.clone(),
             affects_all: row.affects_all,
+            hide_monitors: row.hide_monitors,
             created_at: row.created_at,
             updated_at: row.updated_at,
             is_active: effective_status == "in_progress",
@@ -2064,6 +2087,7 @@ impl Store {
             .collect())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_maintenance(
         &self,
         title: &str,
@@ -2072,6 +2096,7 @@ impl Store {
         end_at: &str,
         monitor_ids: &[i64],
         affects_all: bool,
+        hide_monitors: bool,
     ) -> anyhow::Result<MaintenanceView> {
         let title = title.trim();
         if title.is_empty() || title.chars().count() > 120 {
@@ -2094,14 +2119,15 @@ impl Store {
         let now = now_iso();
         let mut tx = self.pool.begin().await?;
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO maintenance(title, summary, start_at, end_at, status, affects_all, created_at, updated_at) \
-             VALUES(?, ?, ?, ?, 'scheduled', ?, ?, ?) RETURNING id",
+            "INSERT INTO maintenance(title, summary, start_at, end_at, status, affects_all, hide_monitors, created_at, updated_at) \
+             VALUES(?, ?, ?, ?, 'scheduled', ?, ?, ?, ?) RETURNING id",
         )
         .bind(title)
         .bind(if summary.trim().is_empty() { None } else { Some(summary.trim()) })
         .bind(iso(&start))
         .bind(iso(&end))
         .bind(affects_all)
+        .bind(hide_monitors)
         .bind(&now)
         .bind(&now)
         .fetch_one(&mut *tx)
@@ -2230,6 +2256,32 @@ impl Store {
 
     pub async fn is_monitor_in_maintenance(&self, monitor_id: i64) -> anyhow::Result<bool> {
         Ok(self.maintenance_map().await?.contains_key(&monitor_id))
+    }
+
+    pub async fn hidden_monitor_ids(&self) -> anyhow::Result<HashSet<i64>> {
+        let items = self.active_maintenance().await?;
+        let mut hidden = HashSet::new();
+        let mut all_ids: Option<Vec<i64>> = None;
+        for item in items {
+            if !item.hide_monitors || item.effective_status != "in_progress" {
+                continue;
+            }
+            if item.affects_all {
+                if all_ids.is_none() {
+                    all_ids = Some(
+                        self.list_monitors(true)
+                            .await?
+                            .into_iter()
+                            .map(|monitor| monitor.id)
+                            .collect(),
+                    );
+                }
+                hidden.extend(all_ids.iter().flatten().copied());
+            } else {
+                hidden.extend(item.monitors.iter().map(|monitor| monitor.id));
+            }
+        }
+        Ok(hidden)
     }
 
     pub async fn refresh_maintenance_statuses(&self) -> anyhow::Result<Vec<MaintenanceView>> {
@@ -2401,6 +2453,10 @@ impl Store {
         if let Some(affects_all) = payload.affects_all {
             separated.push("affects_all = ");
             separated.push_bind_unseparated(affects_all);
+        }
+        if let Some(hide_monitors) = payload.hide_monitors {
+            separated.push("hide_monitors = ");
+            separated.push_bind_unseparated(hide_monitors);
         }
         separated.push("updated_at = ");
         separated.push_bind_unseparated(now_iso());

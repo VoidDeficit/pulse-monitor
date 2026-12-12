@@ -11,7 +11,9 @@ use crate::util::*;
 pub async fn build_snapshot(store: &Store) -> anyhow::Result<StatusSnapshot> {
     let config = store.status_page().await?;
     let groups = store.list_groups().await?;
-    let monitors = store.list_monitors(false).await?;
+    let mut monitors = store.list_monitors(false).await?;
+    let hidden_ids = store.hidden_monitor_ids().await?;
+    monitors.retain(|monitor| !hidden_ids.contains(&monitor.id));
     let incidents = store.active_incidents().await?;
     let maintenances = store.active_maintenance().await?;
     let maintenance_map = store.maintenance_map().await?;
@@ -36,6 +38,7 @@ pub async fn build_snapshot(store: &Store) -> anyhow::Result<StatusSnapshot> {
                 history
                     .get(&monitor.id)
                     .cloned()
+                    .map(public_bars)
                     .unwrap_or_else(|| Store::empty_bars(90)),
             )
         })
@@ -74,11 +77,14 @@ pub async fn build_snapshot(store: &Store) -> anyhow::Result<StatusSnapshot> {
         }
         items.sort_by_key(|item| item.name.to_lowercase());
         let status = aggregate_group_status(&items);
+        let (uptime_90d, history) = aggregate_group_history(&items);
         group_views.push(GroupView {
             id: Some(group.id),
             name: group.name,
             description: group.description,
             status,
+            uptime_90d,
+            history,
             monitor_count: items.len(),
             monitors: items,
         });
@@ -91,11 +97,14 @@ pub async fn build_snapshot(store: &Store) -> anyhow::Result<StatusSnapshot> {
     if !ungrouped.is_empty() {
         ungrouped.sort_by_key(|item| item.name.to_lowercase());
         let status = aggregate_group_status(&ungrouped);
+        let (uptime_90d, history) = aggregate_group_history(&ungrouped);
         group_views.push(GroupView {
             id: None,
             name: "Other services".to_string(),
             description: None,
             status,
+            uptime_90d,
+            history,
             monitor_count: ungrouped.len(),
             monitors: ungrouped,
         });
@@ -143,13 +152,16 @@ pub async fn build_monitor_detail(
     if !monitor.active {
         return Ok(None);
     }
+    if store.hidden_monitor_ids().await?.contains(&monitor.id) {
+        return Ok(None);
+    }
     let maintenance_map = store.maintenance_map().await?;
     let since_24h = iso(&(Utc::now() - ChronoDuration::hours(24)));
     let uptime_24h = store.uptime_checks(monitor.id, &since_24h).await?;
     let uptime_7d = store.uptime_for_monitor(monitor.id, 7).await?;
     let uptime_30d = store.uptime_for_monitor(monitor.id, 30).await?;
     let uptime_90d = store.uptime_for_monitor(monitor.id, 90).await?;
-    let history = store.daily_history(monitor.id, 90).await?;
+    let history = public_bars(store.daily_history(monitor.id, 90).await?);
     let view = monitor_view(
         &monitor,
         maintenance_map
@@ -164,6 +176,7 @@ pub async fn build_monitor_detail(
     let mut recent_checks = store.recent_checks(monitor.id, 48).await?;
     for check in &mut recent_checks {
         check.message = Some(public_check_message(&check.status, check.in_maintenance).to_string());
+        check.response_ms = None;
     }
     let expiry = monitor.ssl_expiry.clone();
     let public_last_message = public_check_message(&monitor.last_status, false);
@@ -210,7 +223,8 @@ pub fn monitor_view(
         description: monitor.description.clone().unwrap_or_default(),
         monitor_type: monitor.monitor_type.clone(),
         status,
-        response_ms: monitor.last_response_ms,
+        // Response times are intentionally private on the public status page.
+        response_ms: None,
         last_checked_at: monitor.last_checked_at.clone(),
         interval_seconds: monitor.interval_seconds,
         ssl_expiry: monitor.ssl_expiry.clone(),
@@ -221,6 +235,15 @@ pub fn monitor_view(
         history,
         active: monitor.active,
     }
+}
+
+fn public_bars(bars: Vec<Bar>) -> Vec<Bar> {
+    bars.into_iter()
+        .map(|mut bar| {
+            bar.avg_response_ms = None;
+            bar
+        })
+        .collect()
 }
 
 pub fn public_settings(config: &StatusPageConfig) -> PublicSettings {
@@ -300,6 +323,49 @@ fn overall_status(counts: &StatusCounts, views: &[MonitorView]) -> String {
         return "pending".to_string();
     }
     "operational".to_string()
+}
+
+fn aggregate_group_history(items: &[MonitorView]) -> (Option<f64>, Vec<Bar>) {
+    let uptime_values: Vec<f64> = items.iter().filter_map(|item| item.uptime_90d).collect();
+    let uptime_90d = if uptime_values.is_empty() {
+        None
+    } else {
+        let average = uptime_values.iter().sum::<f64>() / uptime_values.len() as f64;
+        Some((average * 100.0).round() / 100.0)
+    };
+
+    let Some(first) = items.first() else {
+        return (uptime_90d, Vec::new());
+    };
+    let mut totals: HashMap<String, (i64, i64, i64, i64)> = HashMap::new();
+    for item in items {
+        for bar in &item.history {
+            let entry = totals.entry(bar.date.clone()).or_default();
+            entry.0 += bar.up_count;
+            entry.1 += bar.down_count;
+            entry.2 += bar.degraded_count;
+            entry.3 += bar.maintenance_count;
+        }
+    }
+    let history = first
+        .history
+        .iter()
+        .map(|bar| {
+            let (up, down, degraded, maintenance) =
+                totals.get(&bar.date).copied().unwrap_or_default();
+            Bar {
+                date: bar.date.clone(),
+                percentage: percent_value(up + degraded, down),
+                avg_response_ms: None,
+                count: up + down + degraded,
+                up_count: up,
+                down_count: down,
+                degraded_count: degraded,
+                maintenance_count: maintenance,
+            }
+        })
+        .collect();
+    (uptime_90d, history)
 }
 
 fn aggregate_group_status(items: &[MonitorView]) -> String {

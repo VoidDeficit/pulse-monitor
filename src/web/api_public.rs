@@ -38,6 +38,7 @@ pub struct SubscribePayload {
 pub async fn status(State(state): State<AppState>) -> Result<Response, ApiError> {
     let mut snapshot = state.snapshot().await?;
     for group in &mut snapshot.groups {
+        group.history.clear();
         for monitor in &mut group.monitors {
             monitor.history.clear();
         }
@@ -280,6 +281,25 @@ pub async fn monitor_badge(State(state): State<AppState>, Path(id): Path<String>
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     badge_response(&status, Some(&monitor.name))
+}
+
+pub async fn group_badge(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let id = id.trim_end_matches(".svg");
+    let snapshot = match state.snapshot().await {
+        Ok(snapshot) => snapshot,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let group = snapshot.groups.iter().find(|group| {
+        if id == "other" {
+            group.id.is_none()
+        } else {
+            group.id == id.parse::<i64>().ok()
+        }
+    });
+    let Some(group) = group else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    badge_response(&group.status, Some(&group.name))
 }
 
 fn badge_response(status: &str, monitor_name: Option<&str>) -> Response {
